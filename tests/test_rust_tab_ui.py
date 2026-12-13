@@ -92,6 +92,26 @@ class RustTabUiTest(unittest.TestCase):
         self.assertFalse(hasattr(self.tab, "_rust_tab_buttons"))
         self.assertFalse(hasattr(self.tab, "skin_panel"))
 
+    def test_install_click_prepares_without_launching(self):
+        # Belum terinstal: klik tombol Install -> mulai install, game TIDAK dibuka.
+        calls = []
+        self.tab._start_prepare = lambda: calls.append(True)
+        self.tab._play()
+        self.assertEqual(calls, [True])
+        self.assertIsNone(self.tab._rust_process)
+
+    def test_edition_tab_labels_not_clipped(self):
+        from PyQt6.QtWidgets import QWidget
+        page = launcher_main.EditionPage("CXW RUST SYSTEM")
+        page.add_tab("Play", QWidget())
+        page.add_tab("Skins", QWidget())
+        page.resize(900, 300)
+        page.show()
+        self.app.processEvents()
+        for name in ("Play", "Skins"):
+            btn = page.buttons[name]
+            self.assertGreaterEqual(btn.width(), btn.fontMetrics().horizontalAdvance(name) + 20)
+
     def test_fast_exit_no_resources_offers_reprepare(self):
         self.assertTrue(launcher_main._rust_no_resources(
             "ERROR CxW Rust System: CxW Rust System's prepared game files are missing: "

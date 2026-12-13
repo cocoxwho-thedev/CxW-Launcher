@@ -59,6 +59,41 @@ class StackHelpersTest(unittest.TestCase):
         self.assertIsNone(launcher_core.rust_stack_preexec())  # host Windows di CI ini
 
 
+class RustJdkTest(unittest.TestCase):
+    def _home_with(self, root: Path, javac: bool) -> Path:
+        bin_dir = root / "java-25" / "bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "java.exe").write_bytes(b"MZ")
+        if javac:
+            (bin_dir / "javac.exe").write_bytes(b"MZ")
+        return bin_dir / "java.exe"
+
+    def test_jre_without_javac_downloads_jdk(self):
+        tmp = Path(tempfile.mkdtemp(prefix="cxw-jdk-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        jre_exe = self._home_with(tmp / "jre", javac=False)
+        jdk_exe = self._home_with(tmp / "jdk", javac=True)
+        calls = []
+        def fake_download(major, arch, kind, progress=None, cancel=None):
+            calls.append((major, arch, kind))
+            return jdk_exe
+        with mock.patch.object(launcher_core, "resolve_java", return_value=jre_exe), \
+                mock.patch.object(launcher_core, "_download_java_arch", fake_download):
+            exe, home = launcher_core._ensure_rust_jdk()
+        self.assertEqual(calls[0][2], "jdk")
+        self.assertTrue((Path(home) / "bin" / "javac.exe").is_file())
+
+    def test_existing_jdk_reused_without_download(self):
+        tmp = Path(tempfile.mkdtemp(prefix="cxw-jdk-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        exe = self._home_with(tmp / "jdk", javac=True)
+        with mock.patch.object(launcher_core, "resolve_java", return_value=exe), \
+                mock.patch.object(launcher_core, "_download_java_arch",
+                                  side_effect=AssertionError("tidak boleh unduh")):
+            _exe, home = launcher_core._ensure_rust_jdk()
+        self.assertEqual(Path(home), exe.parent.parent)
+
+
 class GameDirTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="cxw-game-dir-"))

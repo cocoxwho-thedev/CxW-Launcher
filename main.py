@@ -606,6 +606,9 @@ class EditionPage(QWidget):
     def add_tab(self, name, widget):
         btn = QPushButton(name); btn.setObjectName("tab"); btn.setCheckable(True)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        # Lebar minimum dari teks asli: tanpa ini label tab pertama
+        # ("Play"/"Installation") terpotong huruf awalnya di font fallback.
+        btn.setMinimumWidth(btn.fontMetrics().horizontalAdvance(name) + 28)
         self.group.addButton(btn)
         self.tabbar.insertWidget(self.tabbar.count() - 1, btn)
         idx = self.stack.addWidget(widget)
@@ -3201,7 +3204,6 @@ class RustEditionTab(QWidget):
         self._rust_process = None
         self._rust_started_at = None
         self._worker = None
-        self._launch_after = False
         self._rust_branded = False
         self._rust_log_path = Path(config.BASE_DIR) / "cxw-rust-system.log"
         self._rust_monitor = QTimer(self)
@@ -3340,12 +3342,16 @@ class RustEditionTab(QWidget):
             self._worker.cancel_event.set()
             self.status.setText("Membatalkan penyiapan…")
             return
-        self._start_prepare(launch_after=False)
+        # Siapkan ulang: buang resource yang ada dulu agar benar-benar
+        # disiapkan ulang (bukan memakai yang sudah valid apa adanya).
+        resources = launcher_core.rust_system_resources()
+        if resources is not None:
+            launcher_core._remove_rust_dir(resources)
+        self._start_prepare()
 
-    def _start_prepare(self, launch_after=False):
+    def _start_prepare(self):
         if getattr(self, "_worker", None) is not None and self._worker.isRunning():
             return
-        self._launch_after = launch_after
         self.play.setEnabled(False)
         self.prepare_btn.setText("Batalkan penyiapan")
         self.status.setText("Menyiapkan CxW Rust System…")
@@ -3368,9 +3374,6 @@ class RustEditionTab(QWidget):
         self._worker = None
         self._refresh_status()
         self.ctx.log.emit("[rust-system] CxW Rust System disiapkan.")
-        if getattr(self, "_launch_after", False):
-            self._launch_after = False
-            self._play()
 
     def _on_prepare_failed(self, message):
         self.ctx.finish_activity("rust-system", f"Gagal: {message}")
@@ -3382,7 +3385,6 @@ class RustEditionTab(QWidget):
     def _on_prepare_cancelled(self):
         self.ctx.finish_activity("rust-system", "Dibatalkan.")
         self._worker = None
-        self._launch_after = False
         self.status.setText("Penyiapan dibatalkan.")
         self._refresh_status()
 
@@ -3403,7 +3405,10 @@ class RustEditionTab(QWidget):
             return
         resources = launcher_core.rust_system_resources()
         if resources is None:
-            self._start_prepare(launch_after=True)
+            # Tombol Install: install saja, JANGAN langsung membuka game.
+            # Setelah berhasil tombol berubah menjadi Play (lihat
+            # _refresh_status); Play tidak menyiapkan apa pun lagi.
+            self._start_prepare()
             return
         if os.name != "nt" and not os.access(executable, os.X_OK):
             try:
@@ -3594,7 +3599,7 @@ class RustEditionTab(QWidget):
         box.setDefaultButton(reprepare)
         box.exec()
         if box.clickedButton() is reprepare:
-            self._start_prepare(launch_after=False)
+            self._start_prepare()
 
 
 
@@ -3757,6 +3762,8 @@ class MainWindow(QMainWindow):
 
         self.rust = EditionPage("CXW RUST SYSTEM", ui_styles.GREEN_LIGHT)
         self.rust.add_tab("Play", RustEditionTab(ctx))
+        self.rust_skins = SkinPanel()
+        self.rust.add_tab("Skins", self.rust_skins)
 
         self.bedrock = EditionPage("MINECRAFT FOR WINDOWS", ui_styles.GREEN_LIGHT)
         self.bedrock.add_tab("Play", BedrockPlayTab(ctx))
@@ -4086,6 +4093,7 @@ class MainWindow(QMainWindow):
         offline_skin = self.ctx.settings.get("offline_skin_path", "")
         self.java_skins.set_account(acc, offline_skin)
         self.bedrock_skins.set_account(acc, offline_skin)
+        self.rust_skins.set_account(acc, offline_skin)
 
     def _set_profile_skin(self, result, token):
         if token != getattr(self, "_profile_skin_token", -1):

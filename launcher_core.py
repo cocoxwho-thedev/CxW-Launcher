@@ -1380,6 +1380,46 @@ def _replace_rust_resources(tmp_dir: Path, final_dir: Path) -> None:
     _remove_rust_dir(backup)
 
 
+def _ensure_rust_jdk(progress=None, cancel=None):
+    """(java_exe, java_home) untuk Rust prepare — wajib ADA javac (JDK).
+
+    resolve_java biasa bisa mengembalikan JRE (unduhan pertama rantai
+    kandidat), yang cukup untuk menjalankan game Java tapi gagal di
+    prepare karena exporter harus dikompilasi dengan javac. Bila javac
+    tidak ada di home hasil resolve, unduh JDK Temurin 25 langsung
+    (menggantikan folder java-25) di Windows/Linux/macOS."""
+    java_exe = resolve_java(RUST_JAVA_MAJOR, True, progress, cancel)
+    home = Path(java_exe).parent.parent
+    javac_name = "javac.exe" if os.name == "nt" else "javac"
+    if (home / "bin" / javac_name).is_file():
+        return java_exe, str(home)
+    if progress:
+        progress(0, 0, f"Runtime Java {RUST_JAVA_MAJOR} yang ada tidak berisi javac (JRE) — "
+                       f"mengunduh JDK {RUST_JAVA_MAJOR} untuk menyiapkan resource…")
+    machine = platform.machine().lower().replace(" ", "")
+    arches = ["aarch64", "x64"] if machine in ("arm64", "aarch64") else ["x64"]
+    last_error = None
+    for arch in arches:
+        try:
+            exe = _download_java_arch(RUST_JAVA_MAJOR, arch, "jdk", progress, cancel)
+            home = Path(exe).parent.parent
+            if (home / "bin" / javac_name).is_file():
+                if os.name != "nt":
+                    try:
+                        os.chmod(home / "bin" / javac_name, 0o755)
+                    except OSError:
+                        pass
+                return exe, str(home)
+            last_error = RuntimeError("JDK terunduh tetapi javac tidak ditemukan di dalamnya")
+        except JavaDownloadCancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - coba arsitektur berikutnya
+            last_error = exc
+    raise RuntimeError(
+        f"JDK {RUST_JAVA_MAJOR} (javac) dibutuhkan untuk menyiapkan resource CxW Rust System, "
+        f"tapi tidak bisa disiapkan: {last_error}")
+
+
 def ensure_rust_system_prepared(mc_dir: str = "", progress=None, cancel=None, log=None) -> Path:
     """Prepare CxW Rust System resources, downloading Minecraft 26.3 files itself.
 
@@ -1425,8 +1465,7 @@ def ensure_rust_system_prepared(mc_dir: str = "", progress=None, cancel=None, lo
                 shutil.copytree(submodule_mods, mods_dest)
     if progress:
         progress(0, 0, f"Menyiapkan Java {RUST_JAVA_MAJOR}…")
-    java_exe = resolve_java(RUST_JAVA_MAJOR, True, progress, cancel)
-    java_home = str(Path(java_exe).parent.parent)
+    java_exe, java_home = _ensure_rust_jdk(progress, cancel)
     server_jar = _rust_ensure_minecraft_files(progress, cancel)
     env = dict(os.environ)
     env["JAVA_HOME"] = java_home
