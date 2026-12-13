@@ -12,6 +12,15 @@ assets = root / "assets"
 def png_bytes(image: QImage, size: int) -> bytes:
     scaled = image.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio,
                           Qt.TransformationMode.SmoothTransformation)
+    if scaled.width() != size or scaled.height() != size:
+        # Pad non-square sources onto a transparent square instead of squashing.
+        canvas = QImage(size, size, QImage.Format.Format_ARGB32)
+        canvas.fill(Qt.GlobalColor.transparent)
+        from PyQt6.QtGui import QPainter
+        painter = QPainter(canvas)
+        painter.drawImage((size - scaled.width()) // 2, (size - scaled.height()) // 2, scaled)
+        painter.end()
+        scaled = canvas
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     if not scaled.save(buffer, "PNG"):
@@ -49,7 +58,9 @@ def write_icns(source: Path, destination: Path):
     destination.write_bytes(b"icns" + struct.pack(">I", len(body) + 8) + body)
 
 
-launcher_icon = assets / "icons" / "launcher-creeper.png"
+launcher_icon = assets / "cxw_rust_system.png"
+if not launcher_icon.is_file():
+    launcher_icon = assets / "icons" / "launcher-creeper.png"
 setup_icon = assets / "icons" / "setup-icon.png"
 if not QImage(str(launcher_icon)).isNull():
     image = QImage(str(launcher_icon))
