@@ -12,10 +12,10 @@ if /I "%BUILD_MACHINE%"=="amd64" set "BUILD_ARCH=x64"
 if /I "%BUILD_MACHINE%"=="x86_64" set "BUILD_ARCH=x64"
 if not defined BUILD_ARCH goto :err
 call build_rust_edition.bat || goto :err
-if not exist "rust-edition\target\release\CxW-Rust-System.exe" goto :err
-if not exist "rust-edition\target\release\CxW-Rust-System-Prepare.exe" goto :err
-copy /y "rust-edition\target\release\CxW-Rust-System.exe" "dist\CxWLauncher\CxW-Rust-System.exe" >nul || goto :err
-copy /y "rust-edition\target\release\CxW-Rust-System-Prepare.exe" "dist\CxWLauncher\CxW-Rust-System-Prepare.exe" >nul || goto :err
+if not exist "rust-edition\target\release\cxw-rust-system.exe" goto :err
+if not exist "rust-edition\target\release\cxw-rust-prepare.exe" goto :err
+copy /y "rust-edition\target\release\cxw-rust-system.exe" "dist\CxWLauncher\cxw-rust-system.exe" >nul || goto :err
+copy /y "rust-edition\target\release\cxw-rust-prepare.exe" "dist\CxWLauncher\cxw-rust-prepare.exe" >nul || goto :err
 copy /y "rust-edition\research-lock.json" "dist\CxWLauncher\research-lock.json" >nul || goto :err
 xcopy /e /i /q "rust-edition\mods" "dist\CxWLauncher\mods" >nul || goto :err
 if exist "dist\CxWLauncherPayload.zip" del /q "dist\CxWLauncherPayload.zip"

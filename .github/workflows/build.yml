@@ -85,8 +85,8 @@ jobs:
           cmd /c build_windows_installer.bat
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "dist\CxWLauncher\CxWLauncher.exe")) { throw "Portable x64 launcher was not produced." }
-          if (-not (Test-Path "dist\CxWLauncher\CxW-Rust-System.exe")) { throw "CxW Rust System was not bundled natively." }
-          if (-not (Test-Path "dist\CxWLauncher\CxW-Rust-System-Prepare.exe")) { throw "CxW Rust System prepare tool was not bundled." }
+          if (-not (Test-Path "dist\CxWLauncher\cxw-rust-system.exe")) { throw "CxW Rust System was not bundled natively." }
+          if (-not (Test-Path "dist\CxWLauncher\cxw-rust-prepare.exe")) { throw "CxW Rust System prepare tool was not bundled." }
           if (-not (Test-Path "dist\CxWLauncher\research-lock.json")) { throw "CxW Rust System research lock was not bundled." }
           if (-not (Test-Path "dist\CxWLaunchersetup-x64-${{ needs.prepare.outputs.version }}.exe")) { throw "Windows x64 setup was not produced." }
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
@@ -122,8 +122,8 @@ jobs:
           cmd /c build_windows_installer.bat
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "dist\CxWLauncher\CxWLauncher.exe")) { throw "Portable ARM64 launcher was not produced." }
-          if (-not (Test-Path "dist\CxWLauncher\CxW-Rust-System.exe")) { throw "CxW Rust System was not bundled natively." }
-          if (-not (Test-Path "dist\CxWLauncher\CxW-Rust-System-Prepare.exe")) { throw "CxW Rust System prepare tool was not bundled." }
+          if (-not (Test-Path "dist\CxWLauncher\cxw-rust-system.exe")) { throw "CxW Rust System was not bundled natively." }
+          if (-not (Test-Path "dist\CxWLauncher\cxw-rust-prepare.exe")) { throw "CxW Rust System prepare tool was not bundled." }
           if (-not (Test-Path "dist\CxWLaunchersetup-arm64-${{ needs.prepare.outputs.version }}.exe")) { throw "Windows ARM64 setup was not produced." }
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           Copy-Item "dist\CxWLaunchersetup-arm64-${{ needs.prepare.outputs.version }}.exe" release-assets

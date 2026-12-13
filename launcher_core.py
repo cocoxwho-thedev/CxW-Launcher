@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -449,16 +450,16 @@ def resolve_java(required: int, auto_download: bool = True, progress=None, cance
 
 
 # ------------------------------------------------------------ CxW Rust System
-# CxW Rust System is CoCo X Who?'s native Rust game system: the ElyHorizon
-# engine (the Ely.by-enabled Horizon distribution, Minecraft 26.3 rewritten
-# in Rust) fully rebranded and built from source as CxW Rust System. Its
+# CxW Rust System is CoCo X Who?'s native Rust game system: Minecraft 26.3
+# rewritten in Rust (with Ely.by login), built from source as CxW Rust
+# System. Its
 # source lives in its own repository
 # (github.com/cocoxwho-thedev/CxW-Rust-System), referenced here as the
 # rust-edition/ submodule, and its binaries are bundled natively beside the
 # CxW Launcher executable in every desktop package — nothing is downloaded
-# at runtime. First Play prepares the game resources once from the user's
-# own Minecraft: Java Edition 26.3 copy (Java 25 is fetched automatically
-# when missing, via the standard Java resolver), then launches the bundled
+# at runtime. Install prepares the game resources once from the official
+# Minecraft: Java Edition 26.3 files (Java 25 is fetched automatically
+# when missing, via the standard Java resolver); Play then launches the bundled
 # CxW-Rust-System binary directly. Worlds prepared by 2.23.11.4 under the
 # old data folder name are reused when present.
 # Windows AppUserModelID of the launcher itself (set at startup in main.py);
@@ -469,10 +470,33 @@ RUST_SYSTEM_REPO = "cocoxwho-thedev/CxW-Rust-System"
 RUST_SYSTEM_DIR = config.BASE_DIR / "cxw-rust-system"
 RUST_MINECRAFT_DIR = RUST_SYSTEM_DIR / "minecraft"
 LEGACY_RUST_DIR = config.BASE_DIR / "minecraft-rust-edition"
-RUST_SYSTEM_BINARY = "CxW-Rust-System.exe" if os.name == "nt" else "CxW-Rust-System"
-RUST_PREPARE_BINARY = "CxW-Rust-System-Prepare.exe" if os.name == "nt" else "CxW-Rust-System-Prepare"
+RUST_SYSTEM_BINARY = "cxw-rust-system.exe" if os.name == "nt" else "cxw-rust-system"
+RUST_PREPARE_BINARY = "cxw-rust-prepare.exe" if os.name == "nt" else "cxw-rust-prepare"
 RUST_GAME_VERSION = "26.3"
 RUST_JAVA_MAJOR = 25
+# Stack the guest engine needs on its main thread (guest stack 128 MiB +
+# 8 MiB host headroom, mirrored engine-side in cxw-rust-guest-stack).
+RUST_SYSTEM_STACK_KIB = 147456
+# What the CxW Rust System engine considers a complete prepared-resources
+# folder. These names/values mirror the engine source in rust-edition/:
+#   crates/cxw-rust-prepare/src/lib.rs     SCHEMA, OUTPUT_VERSION
+#   crates/cxw-rust-prepare/src/check.rs   STAMP, check() + EXTRAS
+#   crates/cxw-rust-prepare/src/sounds.rs  BUILT_IN_PACKS
+#   crates/cxw-rust-client/src/game/runtime/loading_screen.rs  damaged_prepared()
+# _rust_resources_complete() re-checks exactly that contract (resolved live
+# from the prepare binary's --launch-api reply when available, see
+# _rust_prepare_contract) so a prepare interrupted halfway can never be
+# mistaken for ready. The fallbacks below are the values the bundled engine
+# (2.23.13.x) writes; update them together with the engine.
+RUST_PREPARED_MARKER = ".cxw-prepared"
+RUST_RESOURCES_MANIFEST = "cxw-rust-resources.json"
+RUST_RESOURCES_STAMP = "cxw-rust-prepare.json"
+RUST_RESOURCES_SCHEMA = 7
+RUST_RESOURCES_OUTPUT_VERSION = 6
+RUST_BUILT_IN_PACKS = (
+    "minecraft/resourcepacks/programmer_art.zip",
+    "minecraft/resourcepacks/high_contrast.zip",
+)
 
 
 def _rust_setting_value(settings, key):
@@ -550,7 +574,7 @@ def rust_system_executable(settings=None):
 
 
 def rust_system_prepare_executable(settings=None):
-    """CxW-Rust-System-Prepare binary bundled with this launcher, or None."""
+    """cxw-rust-prepare binary bundled with this launcher, or None."""
     found, _source = _find_named_binary(RUST_PREPARE_BINARY, settings)
     return found
 
@@ -564,24 +588,195 @@ def rust_system_lock_source() -> Path:
     return Path(__file__).resolve().parent / "rust-edition" / "research-lock.json"
 
 
-def rust_system_resources() -> Path:
-    """Prepared resources dir (<data>/.local/cxw-rust-system/<version>) or None.
+_rust_contract_cache = None
 
-    2.23.11.4 prepared under minecraft-rust-edition/.local/horizon-client/;
-    reuse that when it exists so upgrading does not force a re-prepare."""
-    candidates = [
+
+def _rust_prepare_contract() -> dict:
+    """{schema, output_version, minecraft, engine_version} the bundled preparer makes.
+
+    Read live from the prepare binary (`--launch-api` replies with schema,
+    output_version, the pinned Minecraft version and the engine version; a
+    checkout/build without it falls back to parsing the engine's lib.rs
+    constants, then to the bundled-engine fallbacks above). Cached: the
+    status check runs this on every tab refresh."""
+    global _rust_contract_cache
+    if _rust_contract_cache is not None:
+        return _rust_contract_cache
+    contract = {"schema": RUST_RESOURCES_SCHEMA,
+                "output_version": RUST_RESOURCES_OUTPUT_VERSION,
+                "minecraft": RUST_GAME_VERSION,
+                "engine_version": ""}
+    prepare_exe = rust_system_prepare_executable()
+    lock_source = rust_system_lock_source()
+    if prepare_exe is not None and lock_source.is_file():
+        try:
+            reply = subprocess.run(
+                [str(prepare_exe), "--launch-api", "--root", str(lock_source.parent)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=15, check=False)
+            text = (reply.stdout or "").strip()
+            data = json.loads(text[text.index("{"):]) if "{" in text else {}
+            if type(data.get("schema")) is int:
+                contract["schema"] = data["schema"]
+            if type(data.get("output_version")) is int:
+                contract["output_version"] = data["output_version"]
+            if data.get("minecraft"):
+                contract["minecraft"] = str(data["minecraft"])
+            if data.get("cxw_rust") or data.get("horizon"):  # horizon: pre-rename preparers
+                contract["engine_version"] = str(data.get("cxw_rust") or data.get("horizon"))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    if not contract["engine_version"] and prepare_exe is not None:
+        try:
+            version = subprocess.run(
+                [str(prepare_exe), "--version"], capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=15, check=False)
+            parts = (version.stdout or "").split()
+            if len(parts) >= 2:
+                contract["engine_version"] = parts[-1]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if contract["schema"] == RUST_RESOURCES_SCHEMA and \
+            contract["output_version"] == RUST_RESOURCES_OUTPUT_VERSION and \
+            not contract["engine_version"]:
+        lib_rs = Path(__file__).resolve().parent / "rust-edition" / "crates" / \
+            "cxw-rust-prepare" / "src" / "lib.rs"
+        try:
+            source = lib_rs.read_text(encoding="utf-8", errors="replace")
+            match = re.search(r"pub const SCHEMA: i64 = (\d+);", source)
+            if match:
+                contract["schema"] = int(match.group(1))
+            match = re.search(r"pub const OUTPUT_VERSION: u32 = (\d+);", source)
+            if match:
+                contract["output_version"] = int(match.group(1))
+        except OSError:
+            pass
+    _rust_contract_cache = contract
+    return contract
+
+
+def _rust_lacks_panorama(resources: Path) -> bool:
+    """Mirror of lacks_panorama() in the engine's check.rs: six non-placeholder,
+    equally sized square faces plus the overlay."""
+    background = resources / "assets/minecraft/textures/gui/title/background"
+    expected = None
+    for face in range(6):
+        try:
+            with open(background / f"panorama_{face}.png", "rb") as stream:
+                header = stream.read(24)
+        except OSError:
+            return True
+        if len(header) < 24 or header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR":
+            return True
+        width = int.from_bytes(header[16:20], "big")
+        height = int.from_bytes(header[20:24], "big")
+        if width <= 1 or width != height or (expected is not None and expected != width):
+            return True
+        expected = width
+    return not (background / "panorama_overlay.png").is_file()
+
+
+def _rust_resources_complete(path) -> bool:
+    """True only when `path` is a prepared-resources folder the engine accepts.
+
+    Mirrors cxw-rust-prepare's check() (check.rs) plus the client's
+    damaged_prepared(): the manifest cxw-rust-resources.json is valid JSON
+    with the preparer's schema and the pinned Minecraft version, the stamp
+    cxw-rust-prepare.json names the preparer's output_version, every extra
+    (built-in packs, panorama, Unifont, languages list, sounds registry) is
+    present, and no top-level *.json was left empty by a killed run. The
+    stamp is removed before a preparation starts and written only after
+    every step succeeds, so a folder left by an interrupted prepare fails
+    here. When our own .cxw-prepared marker is present it must also parse
+    and name this Minecraft version."""
+    try:
+        resources = Path(path)
+        if not resources.is_dir():
+            return False
+        contract = _rust_prepare_contract()
+        manifest_path = resources / RUST_RESOURCES_MANIFEST
+        if not manifest_path.is_file():
+            return False
+        raw = manifest_path.read_bytes()
+        if not raw.strip():
+            return False
+        manifest = json.loads(raw.decode("utf-8"))
+        if not isinstance(manifest, dict):
+            return False
+        if manifest.get("schema") != contract["schema"]:
+            return False
+        if str(manifest.get("minecraft") or "") != contract["minecraft"]:
+            return False
+        stamp_path = resources / RUST_RESOURCES_STAMP
+        if not stamp_path.is_file():
+            return False
+        stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+        if not isinstance(stamp, dict) or stamp.get("output_version") != contract["output_version"]:
+            return False
+        for entry in resources.iterdir():
+            if entry.is_file() and entry.suffix == ".json" and entry.stat().st_size == 0:
+                return False
+        assets = resources / "assets"
+        if any(not (assets / pack).is_file() for pack in RUST_BUILT_IN_PACKS):
+            return False
+        if _rust_lacks_panorama(resources):
+            return False
+        if not (assets / "minecraft/font/unifont.zip").is_file():
+            return False
+        if not (assets / "pack.mcmeta").is_file():
+            return False
+        if not (assets / "minecraft/sounds.json").is_file():
+            return False
+        marker_path = resources / RUST_PREPARED_MARKER
+        if marker_path.exists():
+            marker = json.loads(marker_path.read_text(encoding="utf-8"))
+            if not isinstance(marker, dict):
+                return False
+            marked = str(marker.get("minecraft_version") or marker.get("minecraft") or "")
+            if marked != contract["minecraft"]:
+                return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _remove_rust_dir(path) -> None:
+    """Remove a file/dir tree without following symlinks; never raises."""
+    target = Path(path)
+    try:
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+    except OSError:
+        pass
+
+
+def _rust_resources_candidates():
+    """Exact prepared-resources folders, current first, legacy (2.23.11.4) second."""
+    return [
         RUST_SYSTEM_DIR / ".local" / "cxw-rust-system" / RUST_GAME_VERSION,
         LEGACY_RUST_DIR / ".local" / "horizon-client" / RUST_GAME_VERSION,
     ]
+
+
+def rust_system_resources() -> Path:
+    """Prepared resources dir (<data>/.local/cxw-rust-system/<version>) or None.
+
+    Only a folder passing _rust_resources_complete() counts as prepared:
+    a half-finished prepare (folder and subfolders present, manifest/stamp
+    missing or stale) is deleted automatically and reported as not
+    installed, instead of launching the game into its "No prepared game
+    files" screen. 2.23.11.4 prepared under
+    minecraft-rust-edition/.local/horizon-client/; a complete folder there
+    is reused (and migrated) so upgrading does not force a re-prepare."""
+    candidates = _rust_resources_candidates()
     for candidate in candidates:
-        if candidate.is_dir() and any(p.is_dir() for p in candidate.iterdir()):
+        if _rust_resources_complete(candidate):
             return candidate
-    for base in (RUST_SYSTEM_DIR / ".local" / "cxw-rust-system",
-                 LEGACY_RUST_DIR / ".local" / "horizon-client"):
-        if base.is_dir():
-            children = [p for p in sorted(base.iterdir()) if p.is_dir()]
-            if children:
-                return children[0]
+    for candidate in candidates:
+        if candidate.exists() or candidate.is_symlink():
+            _remove_rust_dir(candidate)
     return None
 
 
@@ -605,9 +800,9 @@ def _install_platform_rust_branding(branded_client: Path) -> None:
 
 
 def _write_linux_desktop_entry(applications_dir: Path, executable: Path, icon_path: Path) -> Path:
-    """Write the CxW-Rust-System .desktop entry (dock/taskbar name + icon on Linux)."""
+    """Write the cxw-rust-system .desktop entry (dock/taskbar name + icon on Linux)."""
     applications_dir.mkdir(parents=True, exist_ok=True)
-    entry = applications_dir / "CxW-Rust-System.desktop"
+    entry = applications_dir / "cxw-rust-system.desktop"
     entry.write_text(
         "[Desktop Entry]\n"
         "Type=Application\n"
@@ -617,13 +812,13 @@ def _write_linux_desktop_entry(applications_dir: Path, executable: Path, icon_pa
         f"Icon={icon_path}\n"
         "Terminal=false\n"
         "Categories=Game;\n"
-        "StartupWMClass=CxW-Rust-System\n",
+        "StartupWMClass=cxw-rust-system\n",
         encoding="utf-8")
     return entry
 
 
 def install_linux_desktop_entry(branded_client: Path) -> None:
-    """Install ~/.local/share/applications/CxW-Rust-System.desktop (Linux only)."""
+    """Install ~/.local/share/applications/cxw-rust-system.desktop (Linux only)."""
     if not sys.platform.startswith("linux"):
         return
     icon_dest = RUST_SYSTEM_DIR / "cxw-rust-system.png"
@@ -655,7 +850,7 @@ def install_macos_rust_app(branded_client: Path) -> Path:
     naming the app 'CxW Rust System'. Returns the .app path."""
     app = _macos_rust_app_path(branded_client)
     macos_dir = app / "Contents" / "MacOS"
-    bundle_exe = macos_dir / "CxW-Rust-System"
+    bundle_exe = macos_dir / "cxw-rust-system"
     if bundle_exe.is_file() and bundle_exe.stat().st_mtime >= branded_client.stat().st_mtime:
         return app
     macos_dir.mkdir(parents=True, exist_ok=True)
@@ -672,7 +867,7 @@ def install_macos_rust_app(branded_client: Path) -> Path:
     info = {
         "CFBundleName": "CxW Rust System",
         "CFBundleDisplayName": "CxW Rust System",
-        "CFBundleExecutable": "CxW-Rust-System",
+        "CFBundleExecutable": "cxw-rust-system",
         "CFBundleIdentifier": "com.cocoxwho.cxw-rust-system",
         "CFBundleIconFile": "cxw_rust_system",
         "CFBundlePackageType": "APPL",
@@ -703,22 +898,148 @@ def macos_rust_app() -> Path:
     if not RUST_SYSTEM_DIR.is_dir():
         return None
     for candidate in sorted(RUST_SYSTEM_DIR.glob(f"*/{MACOS_RUST_APP_NAME}")):
-        if candidate.is_dir() and (candidate / "Contents" / "MacOS" / "CxW-Rust-System").is_file():
+        if candidate.is_dir() and (candidate / "Contents" / "MacOS" / "cxw-rust-system").is_file():
             return candidate
     for candidate in sorted(RUST_SYSTEM_DIR.rglob(MACOS_RUST_APP_NAME)):
-        if candidate.is_dir() and (candidate / "Contents" / "MacOS" / "CxW-Rust-System").is_file():
+        if candidate.is_dir() and (candidate / "Contents" / "MacOS" / "cxw-rust-system").is_file():
             return candidate
     return None
 
 
-def rust_launch_command(executable: Path, args: list):
+def _rust_stack_limits():
+    """(soft, hard) RLIMIT_STACK of this process in bytes, or None off POSIX."""
+    if os.name != "posix":
+        return None
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+        return soft, hard
+    except (ImportError, OSError, ValueError):
+        return None
+
+
+def rust_stack_limits_text(limits) -> str:
+    if not limits:
+        return "unknown"
+    import resource
+    soft, hard = limits
+    def fmt(value):
+        return "unlimited" if value == resource.RLIM_INFINITY else f"{value // 1024} KiB"
+    return f"soft={fmt(soft)}, hard={fmt(hard)}"
+
+
+def rust_stack_preexec():
+    """preexec_fn for the game Popen: raise the child's SOFT stack limit to
+    RUST_SYSTEM_STACK_KIB, capped by its hard limit. POSIX only; never raises
+    (a failed raise leaves the engine's own fallback paths to deal with it)."""
+    if os.name != "posix":
+        return None
+
+    def _raise():
+        try:
+            import resource
+            soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+            target = RUST_SYSTEM_STACK_KIB * 1024
+            if hard == resource.RLIM_INFINITY:
+                new_soft = target
+            else:
+                new_soft = min(target, hard)
+            if new_soft > soft:
+                resource.setrlimit(resource.RLIMIT_STACK, (new_soft, hard))
+        except Exception:  # noqa: BLE001 - preexec must never fail the launch
+            pass
+
+    return _raise
+
+
+def rust_game_dir() -> Path:
+    """Per-user writable folder the game uses as its game dir (saves, options,
+    packs, mods, screenshots) — never the install folder (/opt/...)."""
+    return RUST_SYSTEM_DIR / "game"
+
+
+def _dir_writable(path: Path) -> bool:
+    """True when path exists (created if needed) and a real file write works."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".cxw-write-test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _migrate_legacy_saves(source: Path, dest: Path) -> int:
+    """Copy missing files only (never overwrite); per-file errors are skipped."""
+    copied = 0
+    if not source.is_dir():
+        return 0
+    for src in source.rglob("*"):
+        if src.is_dir() or src.is_symlink():
+            continue
+        target = dest / src.relative_to(source)
+        if target.exists():
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
+            copied += 1
+        except OSError:
+            continue
+    return copied
+
+
+def ensure_rust_game_dir(legacy_saves=None, log=None):
+    """Return (game_dir, warning): a writable per-user game dir, self-healing.
+
+    Falls back to an alternative writable folder when the primary one is not
+    writable (e.g. owned by root from an old sudo run). Legacy saves (from
+    when the game ran with cwd = install folder) are copied once, missing
+    files only, marked by .cxw-saves-migrated.json."""
+    warning = ""
+    chosen = None
+    for candidate in (rust_game_dir(), config.BASE_DIR / "cxw-rust-game"):
+        if _dir_writable(candidate):
+            chosen = candidate
+            break
+        warning = f"Folder game {candidate} tidak bisa ditulis — memakai folder alternatif yang bisa ditulis."
+    if chosen is None:
+        chosen = config.CACHE_DIR / "cxw-rust-game"
+        _dir_writable(chosen)
+        warning = f"Folder game utama tidak bisa ditulis — saves memakai folder cache {chosen}."
+    saves = chosen / "saves"
+    try:
+        saves.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    marker = chosen / ".cxw-saves-migrated.json"
+    if legacy_saves and Path(legacy_saves).is_dir() and not marker.exists():
+        copied = _migrate_legacy_saves(Path(legacy_saves), saves)
+        try:
+            config.save_json(marker, {"source": str(legacy_saves), "files_copied": copied,
+                                      "migrated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        except OSError:
+            pass
+        if log:
+            log(f"[rust-system] saves lama dimigrasi: {copied} file dari {legacy_saves} ke {saves}")
+    if warning and log:
+        log(f"[rust-system] PERINGATAN: {warning}")
+    return chosen, warning
+
+
+def rust_launch_command(executable: Path, args: list, game_dir=None):
     """(command, cwd) to launch the CxW Rust System client with client args.
 
-    On macOS the branded .app bundle is launched through LaunchServices
-    (`open -W`) so the Dock shows 'CxW Rust System' with the CxW icon;
-    -W keeps this process attached so the launcher can monitor it.
+    When game_dir is given it is passed explicitly (--game-dir) and used as
+    cwd, so the game never writes saves into the (possibly read-only)
+    install folder. On macOS the branded .app bundle is launched through
+    LaunchServices (`open -W`) so the Dock shows 'CxW Rust System' with the
+    CxW icon; -W keeps this process attached so the launcher can monitor it.
     Everywhere else the branded binary is launched directly."""
-    cwd = executable.parent
+    cwd = Path(game_dir) if game_dir else executable.parent
+    if game_dir:
+        args = [*args, "--game-dir", str(game_dir)]
     if sys.platform == "darwin":
         app = macos_rust_app()
         if app is not None:
@@ -1018,17 +1339,63 @@ def rust_system_session_for_account(account: dict, session_path: Path) -> Path:
     return session_path
 
 
+def _write_rust_prepared_marker(resources: Path) -> None:
+    """Stamp a freshly prepared folder with our .cxw-prepared marker.
+
+    Written (atomically, via save_json) only after the prepare binary
+    exited 0 and _rust_resources_complete() passed, immediately before the
+    temp folder is renamed into place — so the marker's presence means the
+    rename happened for a validated folder. A marker naming another
+    Minecraft version makes _rust_resources_complete() reject the folder."""
+    contract = _rust_prepare_contract()
+    marker = {
+        "minecraft_version": contract["minecraft"],
+        "engine_version": contract["engine_version"] or config.APP_VERSION,
+        "schema": contract["schema"],
+        "output_version": contract["output_version"],
+        "prepared_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    config.save_json(Path(resources) / RUST_PREPARED_MARKER, marker)
+
+
+def _replace_rust_resources(tmp_dir: Path, final_dir: Path) -> None:
+    """Rename a validated temp folder into place, parking any old folder
+    aside first (and restoring it if the rename fails) so the final folder
+    is never a half-renamed tree."""
+    backup = final_dir.with_name(final_dir.name + ".old")
+    _remove_rust_dir(backup)
+    parked = False
+    if final_dir.exists() or final_dir.is_symlink():
+        os.rename(final_dir, backup)
+        parked = True
+    try:
+        os.rename(tmp_dir, final_dir)
+    except OSError:
+        if parked and backup.exists():
+            try:
+                os.rename(backup, final_dir)
+            except OSError:
+                pass
+        raise
+    _remove_rust_dir(backup)
+
+
 def ensure_rust_system_prepared(mc_dir: str = "", progress=None, cancel=None, log=None) -> Path:
     """Prepare CxW Rust System resources, downloading Minecraft 26.3 files itself.
 
     No official launcher run is required on any desktop OS: the official
     26.3 files are downloaded into CxW Rust System's managed folder
-    (RUST_MINECRAFT_DIR), then the bundled CxW-Rust-System-Prepare binary
+    (RUST_MINECRAFT_DIR), then the bundled cxw-rust-prepare binary
     prepares resources from them (research lock copied into the writable
     per-user data folder; Mojang's republished 26.3 version file handled
     via the pinned-manifest fallback; Java 25 via resolve_java). The
     mc_dir argument is accepted for call-site compatibility and ignored.
-    Resources prepared by 2.23.11.4 are reused when present."""
+    Resources prepared by 2.23.11.4 are reused when complete. Preparation
+    writes to a sibling `<version>.tmp` folder and is renamed into place
+    only after the prepare binary exits 0, the result passes
+    _rust_resources_complete(), and the .cxw-prepared marker is written —
+    a cancelled/interrupted prepare therefore never leaves a half-prepared
+    final folder (the temp folder is removed on any failure)."""
     resources = rust_system_resources()
     if resources is not None:
         return resources
@@ -1066,17 +1433,32 @@ def ensure_rust_system_prepared(mc_dir: str = "", progress=None, cancel=None, lo
     env["CXW_SERVER_JAR"] = str(server_jar)
     env["CXW_MINECRAFT_DIR"] = str(RUST_MINECRAFT_DIR)
     output = RUST_SYSTEM_DIR / ".local" / "cxw-rust-system" / RUST_GAME_VERSION
-    if progress:
-        progress(0, 0, "Menyiapkan resource CxW Rust System dari file Minecraft 26.3…")
-    cmd = [str(prepare_exe), "--prepare", "--server-jar", str(server_jar),
-           "--minecraft-dir", str(RUST_MINECRAFT_DIR), "--root", str(RUST_SYSTEM_DIR),
-           "--output", str(output)]
-    code, lines = _run_rust_command(cmd, prepare_exe.parent, env, cancel, log, "rust-prepare")
-    if code != 0:
-        tail = "\n".join(lines[-15:])
-        raise RuntimeError(
-            f"Penyiapan CxW Rust System gagal (kode {code}). Pastikan koneksi internet tersedia "
-            f"untuk mengunduh file Minecraft {RUST_GAME_VERSION} resmi (sekali saja).\n{tail}")
+    tmp_output = output.with_name(output.name + ".tmp")
+    _remove_rust_dir(tmp_output)  # stale temp folder from a cancelled/killed prepare
+    tmp_output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if progress:
+            progress(0, 0, "Menyiapkan resource CxW Rust System dari file Minecraft 26.3…")
+        cmd = [str(prepare_exe), "--prepare", "--server-jar", str(server_jar),
+               "--minecraft-dir", str(RUST_MINECRAFT_DIR), "--root", str(RUST_SYSTEM_DIR),
+               "--output", str(tmp_output)]
+        code, lines = _run_rust_command(cmd, prepare_exe.parent, env, cancel, log, "rust-prepare")
+        if code != 0:
+            tail = "\n".join(lines[-15:])
+            raise RuntimeError(
+                f"Penyiapan CxW Rust System gagal (kode {code}). Pastikan koneksi internet tersedia "
+                f"untuk mengunduh file Minecraft {RUST_GAME_VERSION} resmi (sekali saja).\n{tail}")
+        if not _rust_resources_complete(tmp_output):
+            raise RuntimeError(
+                "Penyiapan selesai tetapi hasil resource tidak lolos validasi "
+                "(manifest/stamp tidak lengkap). Siapkan ulang resource.")
+        _write_rust_prepared_marker(tmp_output)
+        if not _rust_resources_complete(tmp_output):
+            raise RuntimeError("Penyiapan selesai tetapi marker resource tidak valid.")
+        _replace_rust_resources(tmp_output, output)
+    except BaseException:
+        _remove_rust_dir(tmp_output)
+        raise
     resources = rust_system_resources()
     if resources is None:
         raise RuntimeError("Penyiapan selesai tetapi folder resource tidak ditemukan.")

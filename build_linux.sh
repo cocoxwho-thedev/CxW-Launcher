@@ -49,9 +49,9 @@ if ! command -v cargo >/dev/null 2>&1; then
   exit 1
 fi
 cargo build --locked --release --manifest-path rust-edition/Cargo.toml \
-  -p horizon-game --bin CxW-Rust-System -p horizon-prepare --bin CxW-Rust-System-Prepare
-install -m 0755 rust-edition/target/release/CxW-Rust-System dist/CxWLauncher/CxW-Rust-System
-install -m 0755 rust-edition/target/release/CxW-Rust-System-Prepare dist/CxWLauncher/CxW-Rust-System-Prepare
+  -p cxw-rust-game --bin cxw-rust-system -p cxw-rust-prepare --bin cxw-rust-prepare
+install -m 0755 rust-edition/target/release/cxw-rust-system dist/CxWLauncher/cxw-rust-system
+install -m 0755 rust-edition/target/release/cxw-rust-prepare dist/CxWLauncher/cxw-rust-prepare
 cp rust-edition/research-lock.json dist/CxWLauncher/research-lock.json
 cp -a rust-edition/mods dist/CxWLauncher/mods
 
@@ -101,13 +101,15 @@ if [[ -n "$MISSING_LIBS" ]]; then
   } | tee -a "$LOG_DIR/launcher.log" >&2
   exit 1
 fi
-cd /opt/cxw-launcher
+cd "$HOME"
 exec "$APP_BIN" "$@" >>"$LOG_DIR/launcher.log" 2>&1
 LAUNCHER
   chmod 0755 "$pkg/usr/bin/cxwlauncher"
   install -m 0644 assets/app_icon.png "$pkg/usr/share/icons/hicolor/256x256/apps/cxwlauncher.png"
   install -m 0644 packaging/cxwlauncher.desktop "$pkg/usr/share/applications/cxwlauncher.desktop"
   install -m 0644 packaging/control "$pkg/DEBIAN/control"
+  install -m 0755 packaging/postinst "$pkg/DEBIAN/postinst"
+  install -m 0755 packaging/postrm "$pkg/DEBIAN/postrm"
   sed -i "s/^Architecture: all/Architecture: ${arch}/" "$pkg/DEBIAN/control"
   sed -i "s/^Version:.*/Version: ${version}/" "$pkg/DEBIAN/control"
   dpkg-deb --build "$pkg" "dist/packages/CxWLaunchersetup-${arch}-${version}.deb"

@@ -38,11 +38,11 @@ if ! command -v cargo >/dev/null 2>&1; then
   exit 1
 fi
 cargo build --locked --release --manifest-path rust-edition/Cargo.toml \
-  -p horizon-game --bin CxW-Rust-System -p horizon-prepare --bin CxW-Rust-System-Prepare
-install -m 0755 rust-edition/target/release/CxW-Rust-System \
-  dist/CxWLauncher.app/Contents/MacOS/CxW-Rust-System
-install -m 0755 rust-edition/target/release/CxW-Rust-System-Prepare \
-  dist/CxWLauncher.app/Contents/MacOS/CxW-Rust-System-Prepare
+  -p cxw-rust-game --bin cxw-rust-system -p cxw-rust-prepare --bin cxw-rust-prepare
+install -m 0755 rust-edition/target/release/cxw-rust-system \
+  dist/CxWLauncher.app/Contents/MacOS/cxw-rust-system
+install -m 0755 rust-edition/target/release/cxw-rust-prepare \
+  dist/CxWLauncher.app/Contents/MacOS/cxw-rust-prepare
 cp rust-edition/research-lock.json \
   dist/CxWLauncher.app/Contents/MacOS/research-lock.json
 cp -a rust-edition/mods dist/CxWLauncher.app/Contents/MacOS/mods

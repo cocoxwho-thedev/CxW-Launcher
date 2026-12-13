@@ -8,7 +8,7 @@ from pathlib import Path
 
 APP_NAME = "CxW Launcher"
 APP_SUBTITLE = "by CoCo X Who"
-APP_VERSION = "2.23.12.8"
+APP_VERSION = "2.23.13.2"
 
 # CxW Rust System is CoCo X Who?'s native Rust voxel game system: one
 # native program, no JVM, no Java runtime, and no external game download.
@@ -44,12 +44,17 @@ def _app_data_dir() -> Path:
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / DATA_DIRECTORY_NAME
     if sys.platform.startswith("linux"):
-        return Path.home() / DATA_DIRECTORY_NAME
+        # XDG: $XDG_DATA_HOME or ~/.local/share (writable per-user data home).
+        xdg = os.environ.get("XDG_DATA_HOME", "")
+        base = Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".local" / "share"
+        return base / DATA_DIRECTORY_NAME
     return Path.home() / DATA_DIRECTORY_NAME
 
 
 BASE_DIR = _app_data_dir()
 LEGACY_BASE_DIR = Path.home() / ".mc_py_launcher"
+# Pre-XDG Linux data dir (~/com.cocoxwho.cxwlauncher); merged once, never written again.
+LEGACY_LINUX_DIR = Path.home() / DATA_DIRECTORY_NAME
 RUNTIME_DIR = BASE_DIR / "runtimes"          # java-{ver}/ (dipakai juga oleh installer Electron)
 INSTANCES_DIR = BASE_DIR / "instances"
 CACHE_DIR = BASE_DIR / "cache"
@@ -123,23 +128,30 @@ def _copy_missing_files(source: Path, destination: Path, messages: list):
             messages.append(f"Could not migrate {child}: {exc}")
 
 
-def _migrate_legacy_data() -> list:
+def _migrate_one_legacy(legacy: Path) -> list:
     """Move old launcher data when possible, otherwise safely merge missing files."""
-    if LEGACY_BASE_DIR == BASE_DIR or not LEGACY_BASE_DIR.is_dir() or LEGACY_BASE_DIR.is_symlink():
+    if legacy == BASE_DIR or not legacy.is_dir() or legacy.is_symlink():
         return []
     if not BASE_DIR.exists():
         try:
             BASE_DIR.parent.mkdir(parents=True, exist_ok=True)
-            LEGACY_BASE_DIR.rename(BASE_DIR)
-            return [f"Moved launcher data from {LEGACY_BASE_DIR} to {BASE_DIR}."]
+            legacy.rename(BASE_DIR)
+            return [f"Moved launcher data from {legacy} to {BASE_DIR}."]
         except OSError:
             # Cross-volume moves and locked files fall back to a non-overwriting merge.
             pass
-    messages = [f"Merged missing files from {LEGACY_BASE_DIR} into {BASE_DIR}; the old folder was kept."]
+    messages = [f"Merged missing files from {legacy} into {BASE_DIR}; the old folder was kept."]
     try:
-        _copy_missing_files(LEGACY_BASE_DIR, BASE_DIR, messages)
+        _copy_missing_files(legacy, BASE_DIR, messages)
     except OSError as exc:
         messages.append(f"Could not finish data migration: {exc}")
+    return messages
+
+
+def _migrate_legacy_data() -> list:
+    messages = _migrate_one_legacy(LEGACY_BASE_DIR)
+    if sys.platform.startswith("linux"):
+        messages += _migrate_one_legacy(LEGACY_LINUX_DIR)
     return messages
 
 

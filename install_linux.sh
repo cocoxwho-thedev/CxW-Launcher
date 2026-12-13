@@ -71,7 +71,7 @@ if [[ -n "\$MISSING_LIBS" ]]; then
   } | tee -a "\$LOG_DIR/launcher.log" >&2
   exit 1
 fi
-cd "\$APP_DIR"
+cd "\$HOME"
 exec "\$APP_BIN" "\$@" >>"\$LOG_DIR/launcher.log" 2>&1
 LAUNCHER
 chmod 0755 "$bin_dir/cxwlauncher"

@@ -3,17 +3,19 @@ setlocal
 cd /d "%~dp0"
 if not exist "rust-edition\Cargo.toml" goto :nosub
 pushd "%~dp0rust-edition" || goto :err
+REM Salinan source tanpa .git: build script mod-host butuh CXW_GAME_BUILD_ID.
+if not exist "%~dp0rust-edition\.git" if not defined CXW_GAME_BUILD_ID set CXW_GAME_BUILD_ID=local-source
 where cargo >nul 2>nul || goto :missing
-cargo build --locked --release -p horizon-game --bin CxW-Rust-System -p horizon-prepare --bin CxW-Rust-System-Prepare
+cargo build --locked --release -p cxw-rust-game --bin cxw-rust-system -p cxw-rust-prepare --bin cxw-rust-prepare
 if errorlevel 1 goto :err
-if not exist "target\release\CxW-Rust-System.exe" goto :err
-if not exist "target\release\CxW-Rust-System-Prepare.exe" goto :err
+if not exist "target\release\cxw-rust-system.exe" goto :err
+if not exist "target\release\cxw-rust-prepare.exe" goto :err
 popd
-echo CxW Rust System created: rust-edition\target\release\CxW-Rust-System.exe (+ CxW-Rust-System-Prepare.exe)
+echo CxW Rust System created: rust-edition\target\release\cxw-rust-system.exe (+ cxw-rust-prepare.exe)
 exit /b 0
 
 :nosub
-echo Submodule rust-edition (CxW-Rust-System) is not initialized. Run: git submodule update --init --recursive
+echo Submodule rust-edition (cxw-rust-system) is not initialized. Run: git submodule update --init --recursive
 exit /b 1
 
 :missing

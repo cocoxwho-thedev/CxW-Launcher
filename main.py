@@ -2948,8 +2948,8 @@ class SettingsPage(QWidget):
         summary = QLabel("GPL-3.0-only • Android & CxW Rust System components LGPL-3.0"); summary.setObjectName("aboutSummary")
         lic_layout.addWidget(summary)
         attribution = QLabel(
-            "Komponen Android berbasis PojavLauncher/Amethyst (LGPL-3.0); CxW Rust System berbasis "
-            "ElyHorizon/Horizon (LGPL-3.0); pemberitahuan copyright asli mereka tetap dipertahankan "
+            "Komponen Android berbasis PojavLauncher/Amethyst (LGPL-3.0); CxW Rust System (LGPL-3.0); "
+            "pemberitahuan copyright asli komponen upstream tetap dipertahankan "
             "di COPYING.LESSER, NOTICE.md, dan THIRD_PARTY_LICENSES.md.")
         attribution.setObjectName("subtle"); attribution.setWordWrap(True); lic_layout.addWidget(attribution)
         self.license_view = QPlainTextEdit(); self.license_view.setObjectName("licenseView")
@@ -3176,16 +3176,30 @@ class RustPrepareWorker(QThread):
             self.failed.emit(str(e) or e.__class__.__name__)
 
 
+def _rust_no_resources(output: str) -> bool:
+    """True when a game log shows the engine's missing/damaged prepared-files
+    error (missing_resources() in the client, logged before its
+    "No prepared game files" screen)."""
+    lowered = (output or "").lower()
+    return any(marker in lowered for marker in (
+        "no prepared game files",
+        "prepared game files are missing",
+        "prepared game files are damaged",
+        "no cxw-rust-resources.json",
+        "no horizon-resources.json",
+    ))
+
+
 class RustEditionTab(QWidget):
-    """CxW Rust System — sistem game Rust native (basis ElyHorizon, login
-    Ely.by) yang dibangun dari source, direbrand 100% menjadi CxW Rust
-    System, dan dibundel native di dalam CxW Launcher. Play menyiapkan
-    resource (sekali saja, dari salinan Minecraft 26.3 milikmu) lalu
+    """CxW Rust System — sistem game Rust native (login Ely.by) yang
+    dibangun dari source dan dibundel native di dalam CxW Launcher. Play
+    menyiapkan resource (sekali saja, dari file resmi Minecraft 26.3) lalu
     menjalankan binary bundled langsung — tanpa unduhan game eksternal."""
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
         self._rust_process = None
+        self._rust_started_at = None
         self._worker = None
         self._launch_after = False
         self._rust_branded = False
@@ -3235,20 +3249,26 @@ class RustEditionTab(QWidget):
         self.github_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"https://github.com/{launcher_core.RUST_SYSTEM_REPO}")))
         self.folder_btn = QPushButton("Buka folder"); self.folder_btn.setObjectName("ghost")
         self.folder_btn.clicked.connect(self._open_folder)
+        self.account_btn = QPushButton("Login akun…"); self.account_btn.setObjectName("ghost")
+        self.account_btn.setToolTip("Login Microsoft, Ely.by, atau Offline untuk CxW Rust System")
+        self.account_btn.clicked.connect(self._add_account)
         self.prepare_btn = QPushButton("Siapkan resource…"); self.prepare_btn.setObjectName("ghost")
         self.prepare_btn.setToolTip("Siapkan CxW Rust System: file resmi Minecraft: Java Edition 26.3 diunduh otomatis ke folder terkelola CxW (sekali saja, tanpa launcher resmi; Java 25 ikut disiapkan bila belum ada).")
         self.prepare_btn.clicked.connect(self._prepare_or_cancel)
-        right_row.addStretch(1); right_row.addWidget(self.folder_btn); right_row.addWidget(self.prepare_btn); right_row.addWidget(self.github_btn)
+        right_row.addStretch(1); right_row.addWidget(self.account_btn); right_row.addWidget(self.folder_btn); right_row.addWidget(self.prepare_btn); right_row.addWidget(self.github_btn)
         row.setColumnStretch(0, 1); row.setColumnStretch(2, 1)
         row.addWidget(left, 0, 0); row.addWidget(self.play, 0, 1, Qt.AlignmentFlag.AlignCenter)
         row.addWidget(right, 0, 2)
         v.addWidget(bar)
 
-        note = QLabel("CxW Rust System adalah Minecraft: Java Edition 26.3 yang ditulis ulang dalam Rust (basis ElyHorizon — distribusi Horizon dengan login Ely.by), dibangun dari source dan direbrand 100% menjadi CxW Rust System oleh CoCo X Who. Binary-nya dibundel native di dalam paket CxW Launcher, jadi tidak ada unduhan game eksternal: tekan Play dan resource disiapkan sekali saja: file resmi Minecraft: Java Edition 26.3 diunduh otomatis ke folder terkelola CxW Rust System di Windows, Linux, dan macOS — tanpa perlu pernah menjalankan launcher resmi (Java 25 ikut disiapkan bila belum ada). Akun aktif CxW (Ely.by/Microsoft/Offline) diteruskan ke game lewat session-file. Engine yang sama juga dirilis standalone di github.com/cocoxwho-thedev/CxW-Rust-System. Bukan produk resmi Mojang/Microsoft.")
+        note = QLabel("CxW Rust System adalah Minecraft: Java Edition 26.3 yang ditulis ulang dalam Rust (dengan login Ely.by), dibangun dari source dan direbrand 100% menjadi CxW Rust System oleh CoCo X Who. Binary-nya dibundel native di dalam paket CxW Launcher, jadi tidak ada unduhan game eksternal: tekan Play dan resource disiapkan sekali saja: file resmi Minecraft: Java Edition 26.3 diunduh otomatis ke folder terkelola CxW Rust System di Windows, Linux, dan macOS — tanpa perlu pernah menjalankan launcher resmi (Java 25 ikut disiapkan bila belum ada). Akun aktif CxW (Ely.by/Microsoft/Offline) diteruskan ke game lewat session-file. Engine yang sama juga dirilis standalone di github.com/cocoxwho-thedev/CxW-Rust-System. Bukan produk resmi Mojang/Microsoft.")
         note.setObjectName("subtle"); note.setWordWrap(True); note.setContentsMargins(28, 24, 28, 24)
         v.addWidget(note); v.addStretch(1)
         layout = QVBoxLayout(self); layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(scroll_wrap(inner), 1)
+        if hasattr(ctx, "account_changed"):
+            ctx.account_changed.connect(self._refresh_account_btn)
+        self._refresh_account_btn()
         self._refresh_status()
 
     def _executable(self):
@@ -3256,6 +3276,25 @@ class RustEditionTab(QWidget):
 
     def _open_folder(self):
         open_folder(launcher_core.RUST_SYSTEM_DIR)
+
+    def _refresh_account_btn(self):
+        account = getattr(getattr(self.ctx, "accounts", None), "active", None)
+        if account:
+            labels = {"microsoft": "Microsoft", "elyby": "Ely.by", "offline": "Offline"}
+            self.account_btn.setText(f"Akun: {account.get('username', '')}")
+            self.account_btn.setToolTip(
+                f"Akun aktif {labels.get(account.get('type', ''), account.get('type', ''))} — "
+                "klik untuk menambah/mengganti akun (Microsoft, Ely.by, Offline)")
+        else:
+            self.account_btn.setText("Login akun…")
+            self.account_btn.setToolTip("Login Microsoft, Ely.by, atau Offline untuk CxW Rust System")
+
+    def _add_account(self):
+        dialog = LoginDialog(self.ctx, self.window())
+        if dialog.exec() and dialog.account:
+            self.ctx.accounts.add(dialog.account)
+            self.ctx.account_changed.emit()
+            self._refresh_account_btn()
 
     def _refresh_status(self):
         if getattr(self, "_worker", None) is not None and self._worker.isRunning():
@@ -3279,14 +3318,16 @@ class RustEditionTab(QWidget):
             self.play.setText("Not available")
             self.prepare_btn.setText("Siapkan resource…")
         elif not status["prepared"]:
-            self.status.setText("Terbundel native — tekan Play untuk menyiapkan (file 26.3 diunduh otomatis ke folder terkelola CxW, sekali saja).")
+            self.status.setText("Terbundel native — tekan Install untuk menyiapkan (file 26.3 diunduh otomatis ke folder terkelola CxW, sekali saja).")
             self.play.setEnabled(True)
-            self.play.setText("Play")
+            self.play.setText("Install")
+            self.play.setToolTip("Install CxW Rust System: unduh file resmi Minecraft 26.3 dan siapkan resource game (sekali saja).")
             self.prepare_btn.setText("Siapkan resource…")
         elif runnable:
             self.status.setText(f"Siap dijalankan · v{config.APP_VERSION} · Minecraft 26.3 dalam Rust · tanpa JVM")
             self.play.setEnabled(True)
             self.play.setText("Play")
+            self.play.setToolTip("")
             self.prepare_btn.setText("Siapkan ulang resource…")
         else:
             self.status.setText("Executable CxW Rust System tidak ditandai dapat dijalankan.")
@@ -3370,6 +3411,13 @@ class RustEditionTab(QWidget):
             except OSError:
                 self._refresh_status()
                 return
+        # Game/saves selalu di folder data per-user yang bisa ditulis (bukan
+        # folder instalasi, mis. /opt di Linux); saves lama dimigrasi sekali.
+        game_dir, warning = launcher_core.ensure_rust_game_dir(
+            executable.parent / "saves", self.ctx.log.emit)
+        self._rust_game_dir = game_dir
+        if warning:
+            self.status.setText(warning)
         acc = self.ctx.accounts.active
         if acc and acc.get("type") in ("elyby", "microsoft"):
             # Validasi/refresh sesi dulu (background), lalu serahkan ke client
@@ -3385,7 +3433,8 @@ class RustEditionTab(QWidget):
 
             def _launch_with_session(p):
                 command, cwd = launcher_core.rust_launch_command(
-                    executable, ["--resources", str(resources), "--session-file", str(p)])
+                    executable, ["--resources", str(resources), "--session-file", str(p)],
+                    game_dir=game_dir)
                 self._launch_client(command, cwd)
 
             run_async(_make_session, _launch_with_session, self._on_session_failed)
@@ -3393,7 +3442,7 @@ class RustEditionTab(QWidget):
         args = ["--resources", str(resources)]
         if acc and acc.get("type") == "offline":
             args += ["--name", acc["username"]]
-        command, cwd = launcher_core.rust_launch_command(executable, args)
+        command, cwd = launcher_core.rust_launch_command(executable, args, game_dir=game_dir)
         self._launch_client(command, cwd)
 
     def _on_session_failed(self, message):
@@ -3407,13 +3456,22 @@ class RustEditionTab(QWidget):
         executable = Path(command[0])
         try:
             self._rust_log_path.parent.mkdir(parents=True, exist_ok=True)
+            limits = launcher_core._rust_stack_limits()
+            if limits is not None:
+                self.ctx.log.emit(
+                    f"[rust-system] RLIMIT_STACK launcher: "
+                    f"{launcher_core.rust_stack_limits_text(limits)} "
+                    f"(target anak {launcher_core.RUST_SYSTEM_STACK_KIB} KiB)")
+            self._rust_limits_logged = False
             with self._rust_log_path.open("w", encoding="utf-8") as game_log:
                 self._rust_process = subprocess.Popen(
                     command, cwd=str(cwd or executable.parent),
                     stdin=subprocess.DEVNULL, stdout=game_log, stderr=subprocess.STDOUT,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    preexec_fn=launcher_core.rust_stack_preexec(),
                     close_fds=True,
                 )
+            self._rust_started_at = time.monotonic()
             self.status.setText("Starting CxW Rust System…")
             self.ctx.log.emit(f"[rust-system] started pid={self._rust_process.pid}: {executable}")
             self._rust_branded = False
@@ -3432,6 +3490,16 @@ class RustEditionTab(QWidget):
             return
         exit_code = process.poll()
         if exit_code is None:
+            if not getattr(self, "_rust_limits_logged", True) and sys.platform.startswith("linux"):
+                self._rust_limits_logged = True
+                try:
+                    for line in Path(f"/proc/{process.pid}/limits").read_text(
+                            encoding="utf-8", errors="replace").splitlines():
+                        if line.startswith("Max stack size"):
+                            self.ctx.log.emit(f"[rust-system] limit stack game: {line.strip()}")
+                            break
+                except OSError:
+                    pass
             if not self._rust_branded and launcher_core.brand_rust_window(process.pid):
                 self._rust_branded = True
                 self.ctx.log.emit("[rust-system] jendela game diberi merek CxW Rust System")
@@ -3439,16 +3507,28 @@ class RustEditionTab(QWidget):
 
         self._rust_monitor.stop()
         self._rust_process = None
+        started_at, self._rust_started_at = self._rust_started_at, None
+        try:
+            output = self._rust_log_path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError as exc:
+            output = f"Could not read the CxW Rust System log: {exc}"
+        # Game keluar <5 detik dengan pesan "No prepared game files": tawarkan
+        # siapkan ulang resource, jangan biarkan folder yang ternyata tidak
+        # lengkap dianggap siap.
+        if started_at is not None and time.monotonic() - started_at < 5 and _rust_no_resources(output):
+            self.ctx.log.emit("[rust-system] game exited immediately: no prepared game files")
+            self._offer_reprepare()
+            return
         self._refresh_status()
         if exit_code == 0:
             self.ctx.log.emit("[rust-system] game closed normally")
             return
 
-        try:
-            output = self._rust_log_path.read_text(encoding="utf-8", errors="replace").strip()
-        except OSError as exc:
-            output = f"Could not read the CxW Rust System log: {exc}"
         detail = output[-3000:] if output else "The game exited without writing diagnostic output."
+        if "permission denied" in output.lower():
+            self._offer_permission_repair()
+            self.status.setText("Izin folder game ditolak — perbaikan folder bisa dijalankan dari dialog.")
+            return
         self.status.setText(f"Native game exited with code {exit_code}. See the game output log.")
         self.ctx.log.emit(f"[rust-system] exit={exit_code}; log={self._rust_log_path}")
         QMessageBox.warning(
@@ -3456,6 +3536,66 @@ class RustEditionTab(QWidget):
             f"The native game exited with code {exit_code}.\n\n"
             f"Game log: {self._rust_log_path}\n\n{detail}",
         )
+
+    def _offer_permission_repair(self):
+        """Game gagal karena Permission denied (folder saves lama milik root /
+        folder instalasi read-only). Tawarkan perbaikan otomatis: pastikan
+        game dir per-user bisa ditulis dan salin saves lama yang terbaca."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(config.JAVA_RUST_REWRITE_NAME)
+        box.setText("Game tidak bisa menulis folder saves (Permission denied).")
+        box.setInformativeText(
+            "Ini biasanya terjadi bila saves lama berada di folder instalasi "
+            "(mis. /opt/cxw-launcher) yang tidak bisa ditulis user biasa. "
+            "CxW Launcher bisa memperbaiki otomatis: memakai folder saves "
+            "per-user yang bisa ditulis dan menyalin saves lama ke sana.")
+        repair = box.addButton("Perbaiki otomatis", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Tutup", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(repair)
+        box.exec()
+        if box.clickedButton() is not repair:
+            return
+        executable = self._executable()
+        chosen = getattr(self, "_rust_game_dir", None) or launcher_core.rust_game_dir()
+        try:
+            (chosen / ".cxw-saves-migrated.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+        game_dir, warning = launcher_core.ensure_rust_game_dir(
+            (executable.parent / "saves") if executable else None, self.ctx.log.emit)
+        self._rust_game_dir = game_dir
+        self._refresh_status()
+        QMessageBox.information(
+            self, config.JAVA_RUST_REWRITE_NAME,
+            f"Folder game sekarang: {game_dir}\n"
+            f"Saves: {game_dir / 'saves'}\n"
+            + (f"{warning}\n" if warning else "")
+            + "Tekan Play lagi untuk mencoba.")
+
+    def _offer_reprepare(self):
+        """Game exited at once with 'No prepared game files': drop the bad
+        resources folder (validation in rust_system_resources() already
+        removes an invalid one) and offer to prepare it again."""
+        resources = launcher_core.rust_system_resources()
+        if resources is not None:
+            launcher_core._remove_rust_dir(resources)
+            self.ctx.log.emit(f"[rust-system] removed unusable resources folder: {resources}")
+        self._refresh_status()
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(config.JAVA_RUST_REWRITE_NAME)
+        box.setText("Resource CxW Rust System tidak lengkap atau rusak.")
+        box.setInformativeText(
+            "Game keluar dengan pesan \"No prepared game files\". "
+            "Folder resource yang tidak valid sudah dibuang — siapkan ulang resource sekarang?")
+        reprepare = box.addButton("Siapkan ulang resource…", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Nanti saja", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(reprepare)
+        box.exec()
+        if box.clickedButton() is reprepare:
+            self._start_prepare(launch_after=False)
+
 
 
 class SplashScreen(QWidget):

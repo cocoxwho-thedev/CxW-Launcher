@@ -1,0 +1,113 @@
+"""UI Bagian 1/2: tombol utama 'Install' bila belum prepared, dialog
+fast-exit 'No prepared game files'. Butuh PyQt6; dilewati bila tidak ada.
+Jalankan: python -m unittest tests.test_rust_tab_ui -v
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+try:
+    from PyQt6.QtWidgets import QApplication
+    import launcher_core
+    import main as launcher_main
+    try:
+        from tests.test_rust_resources import write_complete
+    except ImportError:
+        from test_rust_resources import write_complete
+    HAVE_QT = True
+except Exception:  # noqa: BLE001 - lingkungan tanpa Qt: tes UI dilewati
+    HAVE_QT = False
+
+
+class _Settings:
+    def __init__(self, mc_dir):
+        self._mc_dir = mc_dir
+
+    def get(self, key, default=None):
+        return default if default is not None else ""
+
+    @property
+    def minecraft_dir(self):
+        return self._mc_dir
+
+
+@unittest.skipUnless(HAVE_QT, "PyQt6 tidak tersedia")
+class RustTabUiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cxw-rust-ui-"))
+        self.old = (launcher_core.RUST_SYSTEM_DIR, launcher_core.LEGACY_RUST_DIR,
+                    launcher_core.RUST_MINECRAFT_DIR, launcher_core._rust_contract_cache,
+                    launcher_core._find_rust_system_executable)
+        launcher_core.RUST_SYSTEM_DIR = self.tmp / "cxw-rust-system"
+        launcher_core.LEGACY_RUST_DIR = self.tmp / "minecraft-rust-edition"
+        launcher_core.RUST_MINECRAFT_DIR = launcher_core.RUST_SYSTEM_DIR / "minecraft"
+        launcher_core._rust_contract_cache = {
+            "schema": 7, "output_version": 5, "minecraft": "26.3", "engine_version": "9.9.9"}
+        exe = self.tmp / launcher_core.RUST_SYSTEM_BINARY
+        exe.write_bytes(b"MZ")
+        launcher_core._find_rust_system_executable = lambda settings=None: (exe, "test")
+        ctx = SimpleNamespace(
+            settings=_Settings(str(self.tmp / "mc")),
+            log=SimpleNamespace(emit=lambda *a: None),
+            accounts=SimpleNamespace(active=None),
+            report_activity=lambda *a: None,
+            finish_activity=lambda *a: None)
+        self.tab = launcher_main.RustEditionTab(ctx)
+        self.final = launcher_core.RUST_SYSTEM_DIR / ".local" / "cxw-rust-system" / "26.3"
+
+    def tearDown(self):
+        (launcher_core.RUST_SYSTEM_DIR, launcher_core.LEGACY_RUST_DIR,
+         launcher_core.RUST_MINECRAFT_DIR, launcher_core._rust_contract_cache,
+         launcher_core._find_rust_system_executable) = self.old
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_install_label_when_not_prepared(self):
+        self.assertEqual(self.tab.play.text(), "Install")
+        # Folder setengah jadi (cancel di tengah) -> tetap Install, folder dibuang.
+        (self.final / "assets").mkdir(parents=True)
+        self.tab._refresh_status()
+        self.assertEqual(self.tab.play.text(), "Install")
+        self.assertFalse(self.final.exists())
+
+    def test_play_label_when_prepared(self):
+        write_complete(self.final)
+        self.tab._refresh_status()
+        self.assertEqual(self.tab.play.text(), "Play")
+
+    def test_rust_tab_has_no_skins_navbar(self):
+        # Satu halaman Play langsung di bawah banner, tanpa navbar Play/Skins.
+        self.assertFalse(hasattr(self.tab, "_rust_tab_buttons"))
+        self.assertFalse(hasattr(self.tab, "skin_panel"))
+
+    def test_fast_exit_no_resources_offers_reprepare(self):
+        self.assertTrue(launcher_main._rust_no_resources(
+            "ERROR CxW Rust System: CxW Rust System's prepared game files are missing: "
+            "no cxw-rust-resources.json in X"))
+        self.assertFalse(launcher_main._rust_no_resources("game closed normally"))
+        offered = []
+        self.tab._offer_reprepare = lambda: offered.append(True)
+        self.tab._rust_log_path = self.tmp / "cxw-rust-system.log"
+        self.tab._rust_log_path.write_text(
+            "prepared game files are missing: no cxw-rust-resources.json\n", encoding="utf-8")
+        process = SimpleNamespace(poll=lambda: 0)
+        self.tab._rust_process = process
+        self.tab._rust_started_at = time.monotonic()
+        self.tab._check_rust_process()
+        self.assertEqual(offered, [True])
+
+
+if __name__ == "__main__":
+    unittest.main()
