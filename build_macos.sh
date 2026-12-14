@@ -33,19 +33,8 @@ QT_QPA_PLATFORM=offscreen "$PYTHON" tools/render_app_icon.py
   --add-data "THIRD_PARTY_LICENSES.md:." \
   --name CxWLauncher \
   --osx-bundle-identifier com.cocoxwho.cxwlauncher main.py
-if ! command -v cargo >/dev/null 2>&1; then
-  echo "The CxW Rust System build needs the stable Rust toolchain (cargo)." >&2
-  exit 1
-fi
-cargo build --locked --release --manifest-path rust-edition/Cargo.toml \
-  -p cxw-rust-game --bin cxw-rust-system -p cxw-rust-prepare --bin cxw-rust-prepare
-install -m 0755 rust-edition/target/release/cxw-rust-system \
-  dist/CxWLauncher.app/Contents/MacOS/cxw-rust-system
-install -m 0755 rust-edition/target/release/cxw-rust-prepare \
-  dist/CxWLauncher.app/Contents/MacOS/cxw-rust-prepare
-cp rust-edition/research-lock.json \
-  dist/CxWLauncher.app/Contents/MacOS/research-lock.json
-cp -a rust-edition/mods dist/CxWLauncher.app/Contents/MacOS/mods
+# CxW Rust System engine is no longer bundled into the launcher package;
+# the Installation tab downloads its official release on first use.
 arch="$(uname -m)"
 case "$arch" in
   arm64|aarch64) arch="arm64" ;;

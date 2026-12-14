@@ -8,13 +8,14 @@ from pathlib import Path
 
 APP_NAME = "CxW Launcher"
 APP_SUBTITLE = "by CoCo X Who"
-APP_VERSION = "2.23.13.2"
+APP_VERSION = "2.23.14.0"
 
 # CxW Rust System is CoCo X Who?'s native Rust voxel game system: one
 # native program, no JVM, no Java runtime, and no external game download.
 # It lives in its own repository (github.com/cocoxwho-thedev/CxW-Rust-System),
-# is referenced here as the rust-edition/ submodule, and is bundled natively
-# beside the CxW Launcher executable in every desktop package.
+# is referenced here as the rust-edition/ submodule for source runs; desktop
+# packages no longer bundle its binaries — the Installation tab downloads
+# the official engine release for this OS on first use.
 # (The legacy rust_edition_executable setting and the .minecraft-rust-edition
 # save folder are still honoured so existing settings and worlds keep working.)
 JAVA_RUST_REWRITE_NAME = "CxW Rust System"

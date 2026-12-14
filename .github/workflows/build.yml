@@ -5,6 +5,12 @@ on:
     branches:
       - "**"
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish the GitHub Release for this version (default branch only; manual runs otherwise only upload artifacts)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -15,11 +21,11 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      build_needed: ${{ steps.version.outputs.build_needed }}
       release_needed: ${{ steps.version.outputs.release_needed }}
     steps:
       - name: Checkout full history and tags
@@ -32,6 +38,8 @@ jobs:
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
         shell: bash
         run: |
           version="$(python3 -c 'import config; print(config.APP_VERSION)')"
@@ -40,40 +48,62 @@ jobs:
             exit 1
           fi
 
-
           tag="v$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
+          release_exists=false
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "release_needed=false" >> "$GITHUB_OUTPUT"
-            echo "Release $tag already exists; no duplicate build will be published."
-            exit 0
+            release_exists=true
+            echo "Release $tag already exists; it will not be duplicated."
           fi
 
+          tag_mismatch=false
           if git show-ref --tags --verify --quiet "refs/tags/$tag"; then
             tag_commit="$(git rev-list -n 1 "$tag")"
             if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
-              echo "Tag $tag already points to $tag_commit, not this build ($GITHUB_SHA), and has no release." >&2
-              echo "Move the version forward before publishing another build." >&2
-              exit 1
+              tag_mismatch=true
             fi
           fi
-          echo "release_needed=true" >> "$GITHUB_OUTPUT"
+
+          # Publish only from the default branch, and only when asked: a push
+          # to the default branch publishes a not-yet-released version (the
+          # historic behaviour); a manual run publishes only with
+          # publish_release=true. Every manual run builds artifacts, so a
+          # branch dispatch is a real build test instead of a no-op.
+          publish_requested=false
+          if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" || "$PUBLISH_RELEASE" == "true" ]]; then
+            publish_requested=true
+          fi
+          release_needed=false
+          if [[ "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" && "$publish_requested" == "true" && "$release_exists" == "false" ]]; then
+            release_needed=true
+          fi
+          if [[ "$release_needed" == "true" && "$tag_mismatch" == "true" ]]; then
+            echo "Tag $tag already points to $tag_commit, not this build ($GITHUB_SHA), and has no release." >&2
+            echo "Move the version forward before publishing another build." >&2
+            exit 1
+          fi
+          if [[ "$PUBLISH_RELEASE" == "true" && "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]]; then
+            echo "::warning::publish_release is ignored on non-default branch $GITHUB_REF_NAME; artifacts only."
+          fi
+          build_needed=false
+          if [[ "$release_needed" == "true" || "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            build_needed=true
+          fi
+          echo "build_needed=$build_needed" >> "$GITHUB_OUTPUT"
+          echo "release_needed=$release_needed" >> "$GITHUB_OUTPUT"
 
   windows-x64:
     needs: prepare
-    if: needs.prepare.outputs.release_needed == 'true'
+    if: needs.prepare.outputs.build_needed == 'true'
     runs-on: windows-latest
     env:
       CXW_AZURE_CLIENT_ID: ${{ secrets.CXW_AZURE_CLIENT_ID }}
     steps:
-      - name: Checkout source with the CxW Rust System submodule
+      - name: Checkout source
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - name: Set up Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v2
+      # No Rust build here: the CxW Rust System engine ships from its own repo releases.
       - name: Set up Python x64
         uses: actions/setup-python@v7
         with:
@@ -85,9 +115,7 @@ jobs:
           cmd /c build_windows_installer.bat
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "dist\CxWLauncher\CxWLauncher.exe")) { throw "Portable x64 launcher was not produced." }
-          if (-not (Test-Path "dist\CxWLauncher\cxw-rust-system.exe")) { throw "CxW Rust System was not bundled natively." }
-          if (-not (Test-Path "dist\CxWLauncher\cxw-rust-prepare.exe")) { throw "CxW Rust System prepare tool was not bundled." }
-          if (-not (Test-Path "dist\CxWLauncher\research-lock.json")) { throw "CxW Rust System research lock was not bundled." }
+          # Engine is downloaded by the launcher Installation tab, not bundled.
           if (-not (Test-Path "dist\CxWLaunchersetup-x64-${{ needs.prepare.outputs.version }}.exe")) { throw "Windows x64 setup was not produced." }
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           Copy-Item "dist\CxWLaunchersetup-x64-${{ needs.prepare.outputs.version }}.exe" release-assets
@@ -103,17 +131,14 @@ jobs:
 
   windows-arm64:
     needs: prepare
-    if: needs.prepare.outputs.release_needed == 'true'
+    if: needs.prepare.outputs.build_needed == 'true'
     runs-on: windows-11-vs2026-arm
     env:
       CXW_AZURE_CLIENT_ID: ${{ secrets.CXW_AZURE_CLIENT_ID }}
     steps:
-      - name: Checkout source with the CxW Rust System submodule
+      - name: Checkout source
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - name: Set up Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v2
+      # No Rust build here: the CxW Rust System engine ships from its own repo releases.
       - name: Build ARM64 setup and portable packages
         shell: pwsh
         run: |
@@ -122,8 +147,7 @@ jobs:
           cmd /c build_windows_installer.bat
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "dist\CxWLauncher\CxWLauncher.exe")) { throw "Portable ARM64 launcher was not produced." }
-          if (-not (Test-Path "dist\CxWLauncher\cxw-rust-system.exe")) { throw "CxW Rust System was not bundled natively." }
-          if (-not (Test-Path "dist\CxWLauncher\cxw-rust-prepare.exe")) { throw "CxW Rust System prepare tool was not bundled." }
+          # Engine is downloaded by the launcher Installation tab, not bundled.
           if (-not (Test-Path "dist\CxWLaunchersetup-arm64-${{ needs.prepare.outputs.version }}.exe")) { throw "Windows ARM64 setup was not produced." }
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           Copy-Item "dist\CxWLaunchersetup-arm64-${{ needs.prepare.outputs.version }}.exe" release-assets
@@ -139,7 +163,7 @@ jobs:
 
   macos:
     needs: prepare
-    if: needs.prepare.outputs.release_needed == 'true'
+    if: needs.prepare.outputs.build_needed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -152,12 +176,9 @@ jobs:
     env:
       CXW_AZURE_CLIENT_ID: ${{ secrets.CXW_AZURE_CLIENT_ID }}
     steps:
-      - name: Checkout source with the CxW Rust System submodule
+      - name: Checkout source
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - name: Set up Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v2
+      # No Rust build here: the CxW Rust System engine ships from its own repo releases.
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -181,7 +202,7 @@ jobs:
 
   linux:
     needs: prepare
-    if: needs.prepare.outputs.release_needed == 'true'
+    if: needs.prepare.outputs.build_needed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -196,12 +217,9 @@ jobs:
     env:
       CXW_AZURE_CLIENT_ID: ${{ secrets.CXW_AZURE_CLIENT_ID }}
     steps:
-      - name: Checkout source with the CxW Rust System submodule
+      - name: Checkout source
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - name: Set up Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v2
+      # No Rust build here: the CxW Rust System engine ships from its own repo releases.
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -231,7 +249,7 @@ jobs:
 
   android:
     needs: prepare
-    if: needs.prepare.outputs.release_needed == 'true'
+    if: needs.prepare.outputs.build_needed == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source with the Amethyst submodule

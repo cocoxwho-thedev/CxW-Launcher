@@ -455,11 +455,12 @@ def resolve_java(required: int, auto_download: bool = True, progress=None, cance
 # System. Its
 # source lives in its own repository
 # (github.com/cocoxwho-thedev/CxW-Rust-System), referenced here as the
-# rust-edition/ submodule, and its binaries are bundled natively beside the
-# CxW Launcher executable in every desktop package — nothing is downloaded
-# at runtime. Install prepares the game resources once from the official
-# Minecraft: Java Edition 26.3 files (Java 25 is fetched automatically
-# when missing, via the standard Java resolver); Play then launches the bundled
+# rust-edition/ submodule for source runs. Desktop packages no longer bundle
+# its binaries: the Installation tab downloads the official engine release
+# for this OS/arch (SHA-256 verified) into the per-user data folder on first
+# use. Install then prepares the game resources once from the official
+# Minecraft files the engine pins (Java is fetched automatically when
+# missing, via the standard Java resolver); Play launches the installed
 # CxW-Rust-System binary directly. Worlds prepared by 2.23.11.4 under the
 # old data folder name are reused when present.
 # Windows AppUserModelID of the launcher itself (set at startup in main.py);
@@ -486,8 +487,8 @@ RUST_SYSTEM_STACK_KIB = 147456
 # _rust_resources_complete() re-checks exactly that contract (resolved live
 # from the prepare binary's --launch-api reply when available, see
 # _rust_prepare_contract) so a prepare interrupted halfway can never be
-# mistaken for ready. The fallbacks below are the values the bundled engine
-# (2.23.13.x) writes; update them together with the engine.
+# mistaken for ready. The fallbacks below are the values the 2.23.x engines
+# write; update them together with the engine.
 RUST_PREPARED_MARKER = ".cxw-prepared"
 RUST_RESOURCES_MANIFEST = "cxw-rust-resources.json"
 RUST_RESOURCES_STAMP = "cxw-rust-prepare.json"
@@ -547,10 +548,20 @@ def _find_named_binary(name, settings=None, override_keys=()):
 
 
 def _find_rust_system_executable(settings=None):
-    """Locate the bundled CxW Rust System client binary. Returns (Path|None, source)."""
-    found, source = _find_named_binary(
-        RUST_SYSTEM_BINARY, settings,
-        ("cxw_rust_system_executable", "rust_edition_executable"))
+    """Locate the CxW Rust System client binary. Returns (Path|None, source).
+
+    An explicit settings override wins, then the copy the Installation tab
+    downloaded into the per-user data folder (so a downloaded release is
+    never shadowed by a stale bundled binary left beside the launcher),
+    then the bundled/submodule copies."""
+    for key in ("cxw_rust_system_executable", "rust_edition_executable"):
+        override = _rust_setting_value(settings, key)
+        if override and Path(override).is_file():
+            return Path(override), "override"
+    direct = RUST_SYSTEM_DIR / RUST_SYSTEM_BINARY
+    if direct.is_file():
+        return direct, "data"
+    found, source = _find_named_binary(RUST_SYSTEM_BINARY, settings)
     if found is not None:
         return found, source
     # Last resort: a standalone copy dropped into the per-user data folder.
@@ -576,7 +587,12 @@ def rust_system_executable(settings=None):
 def rust_system_prepare_executable(settings=None):
     """cxw-rust-prepare binary bundled with this launcher, or None."""
     found, _source = _find_named_binary(RUST_PREPARE_BINARY, settings)
-    return found
+    # The downloaded release copy (data folder) wins over a stale bundled
+    # one, mirroring _find_rust_system_executable.
+    direct = RUST_SYSTEM_DIR / RUST_PREPARE_BINARY
+    if direct.is_file():
+        found = direct
+    return _ensure_executable(found) if found is not None else None
 
 
 def rust_system_lock_source() -> Path:
@@ -586,6 +602,235 @@ def rust_system_lock_source() -> Path:
         if candidate.is_file():
             return candidate
     return Path(__file__).resolve().parent / "rust-edition" / "research-lock.json"
+
+
+def _is_android() -> bool:
+    """True when this launcher runs on Android (the desktop code path is shared)."""
+    return bool(os.environ.get("ANDROID_ARGUMENT") or os.environ.get("ANDROID_ROOT")) \
+        or sys.platform.startswith("android")
+
+
+def _ensure_executable(path):
+    """Best-effort +x on a POSIX binary (zip extracts can drop the bit)."""
+    if path is None or os.name == "nt":
+        return path
+    try:
+        if not os.access(path, os.X_OK):
+            os.chmod(path, 0o755)
+    except OSError:
+        pass
+    return path
+
+
+def _rust_game_version() -> str:
+    """Minecraft version the installed engine is pinned to (its research lock).
+
+    The lock copied into the per-user data folder (by the Installation tab's
+    release download) wins, then the lock shipped beside the binaries; the
+    historical 26.3 is the fallback. This lets a newer engine release
+    prepare its own Minecraft version's files while older releases keep
+    preparing 26.3."""
+    for root in (RUST_SYSTEM_DIR, rust_system_lock_source().parent):
+        version = str((_rust_research_lock(root).get("minecraft") or {}).get("version") or "")
+        if version and "/" not in version and "\\" not in version and " " not in version:
+            return version
+    return RUST_GAME_VERSION
+
+
+def _rust_java_major() -> int:
+    """Java major the installed engine's pinned Minecraft version needs."""
+    for root in (RUST_SYSTEM_DIR, rust_system_lock_source().parent):
+        major = (_rust_research_lock(root).get("minecraft") or {}).get("java_major")
+        if type(major) is int and major > 0:
+            return major
+    return RUST_JAVA_MAJOR
+
+
+def _rust_release_token(target=None, arch=None):
+    """Engine release asset token for this OS/arch, or None if unsupported."""
+    if target is None or arch is None:
+        import update_service
+        detected_target, detected_arch = update_service.target_platform()
+        target, arch = target or detected_target, arch or detected_arch
+    return {
+        ("windows", "x64"): "windows-x64",
+        ("windows", "arm64"): "windows-arm64",
+        ("linux", "amd64"): "linux-x86_64",
+        ("linux", "x86_64"): "linux-x86_64",
+        ("linux", "arm64"): "linux-arm64",
+        ("macos", "x86_64"): "macos-x86_64",
+        ("macos", "arm64"): "macos-arm64",
+    }.get((str(target).lower(), str(arch).lower()))
+
+
+def rust_release_asset_names(target=None, arch=None):
+    """Release zip names for this OS/arch, newest naming first."""
+    token = _rust_release_token(target, arch)
+    if token is None:
+        return []
+    return [f"CxW-Rust-System-{token}-mc{_rust_game_version()}.zip",
+            f"CxW-Rust-System-{token}.zip"]
+
+
+def _select_rust_release_asset(releases, target=None, arch=None):
+    """(release, asset) of the newest stable release with this OS's zip, or (None, None)."""
+    token = _rust_release_token(target, arch)
+    if token is None:
+        return None, None
+    pattern = re.compile(rf"^CxW-Rust-System-{re.escape(token)}(?:-mc([0-9][0-9A-Za-z.-]*))?\.zip$", re.IGNORECASE)
+    for release in releases or []:
+        if release.get("draft") or release.get("prerelease"):
+            continue
+        best = None
+        for asset in release.get("assets") or []:
+            match = pattern.match(str(asset.get("name", "")))
+            if match and asset.get("browser_download_url"):
+                rank = 0 if match.group(1) else 1  # the -mc<version> naming first
+                if best is None or rank < best[0]:
+                    best = (rank, asset)
+        if best is not None:
+            return release, best[1]
+    return None, None
+
+
+def _safe_extract_zip(archive, dest) -> None:
+    """Extract a zip refusing absolute/traversal paths and symlinks."""
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    root = dest.resolve()
+    with zipfile.ZipFile(archive) as zf:
+        for member in zf.infolist():
+            name = member.filename
+            if not name:
+                continue
+            target = (dest / name).resolve()
+            if target != root and root not in target.parents:
+                raise RuntimeError(f"Jalur tidak aman di dalam arsip release: {name}")
+            if member.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            if (member.external_attr >> 16) & 0o170000 == 0o120000:
+                raise RuntimeError(f"Symbolic link tidak diizinkan di dalam arsip release: {name}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member) as src, target.open("wb") as out:
+                shutil.copyfileobj(src, out)
+
+
+def install_rust_system_release(progress=None, cancel=None, log=None):
+    """Download the newest CxW Rust System release for this OS into RUST_SYSTEM_DIR.
+
+    Verifies SHA-256 (the release's SHA256SUMS.txt entry, else the asset
+    digest GitHub publishes), extracts safely, and installs the binaries,
+    research-lock.json and mods/ in the per-user data folder, so discovery
+    finds them as the downloaded copy. Returns the client binary path."""
+    global _rust_contract_cache
+
+    def _check_cancel():
+        if cancel is not None and cancel.is_set():
+            raise JavaDownloadCancelled("Instalasi CxW Rust System dibatalkan.")
+
+    _check_cancel()
+    import update_service
+    target, arch = update_service.target_platform()
+    if _is_android():
+        raise RuntimeError("CxW Rust System belum tersedia di Android")
+    if _rust_release_token(target, arch) is None:
+        raise RuntimeError(f"Tidak ada release CxW Rust System untuk {target}-{arch}.")
+    api = f"https://api.github.com/repos/{RUST_SYSTEM_REPO}/releases"
+    release = asset = None
+    page = 1
+    while release is None:
+        _check_cancel()
+        response = requests.get(api, params={"per_page": 100, "page": page},
+                                headers={**HEADERS, "Accept": "application/vnd.github+json"}, timeout=60)
+        response.raise_for_status()
+        batch = response.json()
+        if not isinstance(batch, list):
+            raise RuntimeError("GitHub tidak mengembalikan daftar release yang valid.")
+        release, asset = _select_rust_release_asset(batch, target, arch)
+        if not batch or len(batch) < 100:
+            break
+        page += 1
+    if asset is None:
+        raise RuntimeError(f"Tidak ada release CxW Rust System untuk {target}-{arch} di {RUST_SYSTEM_REPO}.")
+    name = str(asset.get("name"))
+    if log:
+        log(f"[rust-system] release {release.get('tag_name')}: {name}")
+    if progress:
+        progress(0, 0, f"Mengunduh {name}…")
+    update_dir = config.CACHE_DIR / "updates"
+    update_dir.mkdir(parents=True, exist_ok=True)
+    archive = update_dir / name
+    digest = hashlib.sha256()
+    total = int(asset.get("size") or 0)
+    done = 0
+    with requests.get(asset["browser_download_url"], headers=HEADERS, stream=True, timeout=180) as r:
+        r.raise_for_status()
+        with archive.open("wb") as out:
+            for chunk in r.iter_content(1 << 16):
+                _check_cancel()
+                if not chunk:
+                    continue
+                out.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, total or done, f"Mengunduh {name}…")
+    expected = None
+    sums = next((a for a in release.get("assets") or []
+                 if str(a.get("name", "")).lower() == "sha256sums.txt"), None)
+    if sums is not None and sums.get("browser_download_url"):
+        _check_cancel()
+        text = requests.get(sums["browser_download_url"], headers=HEADERS, timeout=60).text
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[-1].lstrip("*") == name:
+                expected = parts[0].lower()
+                break
+        if expected is None:
+            archive.unlink(missing_ok=True)
+            raise RuntimeError(f"SHA256SUMS.txt release tidak memuat entri untuk {name}.")
+    if expected is None:
+        published = str(asset.get("digest") or "")
+        if published.lower().startswith("sha256:"):
+            expected = published.split(":", 1)[1].lower()
+    if expected is not None and digest.hexdigest().lower() != expected:
+        archive.unlink(missing_ok=True)
+        raise RuntimeError("SHA-256 release CxW Rust System tidak cocok dengan yang diterbitkan.")
+    if expected is None and log:
+        log("[rust-system] release tanpa checksum terbitan; lanjut tanpa verifikasi SHA-256.")
+    _check_cancel()
+    tmp_dir = RUST_SYSTEM_DIR / ".install-tmp"
+    _remove_rust_dir(tmp_dir)
+    try:
+        if progress:
+            progress(0, 0, "Unduhan selesai — memasang CxW Rust System…")
+        _safe_extract_zip(archive, tmp_dir)
+        root = tmp_dir
+        if not (root / RUST_SYSTEM_BINARY).is_file():
+            subdirs = [c for c in tmp_dir.iterdir() if c.is_dir()]
+            if len(subdirs) == 1 and (subdirs[0] / RUST_SYSTEM_BINARY).is_file():
+                root = subdirs[0]
+        for required in (RUST_SYSTEM_BINARY, RUST_PREPARE_BINARY, "research-lock.json"):
+            if not (root / required).is_file():
+                raise RuntimeError(f"Arsip release {name} tidak lengkap: {required} tidak ditemukan.")
+        RUST_SYSTEM_DIR.mkdir(parents=True, exist_ok=True)
+        for binary in (RUST_SYSTEM_BINARY, RUST_PREPARE_BINARY):
+            dest = RUST_SYSTEM_DIR / binary
+            shutil.copy2(root / binary, dest)
+            _ensure_executable(dest)
+        shutil.copy2(root / "research-lock.json", RUST_SYSTEM_DIR / "research-lock.json")
+        if (root / "mods").is_dir():
+            _remove_rust_dir(RUST_SYSTEM_DIR / "mods")
+            shutil.copytree(root / "mods", RUST_SYSTEM_DIR / "mods")
+        for extra in ("LICENSE", "NOTICE", "README.md", "VERSION.txt"):
+            if (root / extra).is_file():
+                shutil.copy2(root / extra, RUST_SYSTEM_DIR / extra)
+    finally:
+        _remove_rust_dir(tmp_dir)
+        archive.unlink(missing_ok=True)
+    _rust_contract_cache = None
+    return RUST_SYSTEM_DIR / RUST_SYSTEM_BINARY
 
 
 _rust_contract_cache = None
@@ -604,7 +849,7 @@ def _rust_prepare_contract() -> dict:
         return _rust_contract_cache
     contract = {"schema": RUST_RESOURCES_SCHEMA,
                 "output_version": RUST_RESOURCES_OUTPUT_VERSION,
-                "minecraft": RUST_GAME_VERSION,
+                "minecraft": _rust_game_version(),
                 "engine_version": ""}
     prepare_exe = rust_system_prepare_executable()
     lock_source = rust_system_lock_source()
@@ -754,10 +999,13 @@ def _remove_rust_dir(path) -> None:
 
 def _rust_resources_candidates():
     """Exact prepared-resources folders, current first, legacy (2.23.11.4) second."""
-    return [
-        RUST_SYSTEM_DIR / ".local" / "cxw-rust-system" / RUST_GAME_VERSION,
-        LEGACY_RUST_DIR / ".local" / "horizon-client" / RUST_GAME_VERSION,
-    ]
+    versions = []
+    for version in (_rust_game_version(), RUST_GAME_VERSION):
+        if version not in versions:
+            versions.append(version)
+    candidates = [RUST_SYSTEM_DIR / ".local" / "cxw-rust-system" / v for v in versions]
+    candidates += [LEGACY_RUST_DIR / ".local" / "horizon-client" / v for v in versions]
+    return candidates
 
 
 def rust_system_resources() -> Path:
@@ -783,7 +1031,8 @@ def rust_system_resources() -> Path:
 def rust_system_status(settings=None) -> dict:
     executable, source = _find_rust_system_executable(settings)
     return {"installed": executable is not None, "prepared": rust_system_resources() is not None,
-            "executable": executable, "version": config.APP_VERSION, "source": source}
+            "executable": executable, "version": config.APP_VERSION, "source": source,
+            "android": _is_android(), "game_version": _rust_game_version()}
 
 
 def _install_platform_rust_branding(branded_client: Path) -> None:
@@ -851,8 +1100,12 @@ def install_macos_rust_app(branded_client: Path) -> Path:
     app = _macos_rust_app_path(branded_client)
     macos_dir = app / "Contents" / "MacOS"
     bundle_exe = macos_dir / "cxw-rust-system"
-    if bundle_exe.is_file() and bundle_exe.stat().st_mtime >= branded_client.stat().st_mtime:
-        return app
+    if bundle_exe.is_file():
+        # copy2 preserves mtimes, so an updated client can share the bundle
+        # copy's mtime; a size change is the reliable refresh signal.
+        bundle_stat, client_stat = bundle_exe.stat(), branded_client.stat()
+        if bundle_stat.st_size == client_stat.st_size and bundle_stat.st_mtime >= client_stat.st_mtime:
+            return app
     macos_dir.mkdir(parents=True, exist_ok=True)
     resources_dir = app / "Contents" / "Resources"
     resources_dir.mkdir(parents=True, exist_ok=True)
@@ -882,7 +1135,7 @@ def install_macos_rust_app(branded_client: Path) -> Path:
     codesign = shutil.which("codesign")
     if codesign:
         try:
-            subprocess.run([codesign, "--force", "--sign", "-", str(bundle_exe)],
+            subprocess.run([codesign, "--force", "--sign", "-", str(app)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
         except (OSError, subprocess.SubprocessError):
             pass
@@ -1185,7 +1438,7 @@ def _brand_rust_window_linux(pid: int) -> bool:
 
 
 def _rust_ensure_minecraft_files(progress=None, cancel=None) -> Path:
-    """Download the lock-pinned Minecraft 26.3 file set into the managed folder.
+    """Download the lock-pinned Minecraft file set into the managed folder.
 
     Downloads exactly the artifacts pinned by research-lock.json (version
     manifest, client jar, libraries, asset index + objects, server jar)
@@ -1203,26 +1456,29 @@ def _rust_ensure_minecraft_files(progress=None, cancel=None) -> Path:
     pinned = str(lock.get("manifest_sha1") or "").lower()
     if len(pinned) != 40:
         raise RuntimeError("research-lock.json untuk CxW Rust System tidak ditemukan atau tidak valid.")
-    version_dir = RUST_MINECRAFT_DIR / "versions" / RUST_GAME_VERSION
-    version_json_path = version_dir / f"{RUST_GAME_VERSION}.json"
+    version = str(lock.get("version") or "")
+    if not version or "/" in version or "\\" in version or " " in version:
+        version = _rust_game_version()
+    version_dir = RUST_MINECRAFT_DIR / "versions" / version
+    version_json_path = version_dir / f"{version}.json"
     version_dir.mkdir(parents=True, exist_ok=True)
 
     if version_json_path.is_file() and _sha1_of_file(version_json_path) == pinned:
         data = json.loads(version_json_path.read_text(encoding="utf-8"))
     else:
         if progress:
-            progress(0, 0, f"Mengunduh manifest resmi Minecraft {RUST_GAME_VERSION} (pinned)…")
-        url = f"https://piston-meta.mojang.com/v1/packages/{pinned}/{RUST_GAME_VERSION}.json"
+            progress(0, 0, f"Mengunduh manifest resmi Minecraft {version} (pinned)…")
+        url = f"https://piston-meta.mojang.com/v1/packages/{pinned}/{version}.json"
         r = requests.get(url, headers=HEADERS, timeout=120)
         r.raise_for_status()
         if hashlib.sha1(r.content).hexdigest().lower() != pinned:
-            raise RuntimeError("Manifest Minecraft 26.3 terpaku tidak cocok dengan pin SHA-1-nya.")
+            raise RuntimeError(f"Manifest Minecraft {version} terpaku tidak cocok dengan pin SHA-1-nya.")
         version_json_path.write_bytes(r.content)
         data = json.loads(r.content.decode("utf-8"))
 
     jobs = []  # (url, dest, expected_sha1)
     downloads = data.get("downloads") or {}
-    for kind, filename in (("client", f"{RUST_GAME_VERSION}.jar"), ("server", "server.jar")):
+    for kind, filename in (("client", f"{version}.jar"), ("server", "server.jar")):
         entry = downloads.get(kind) or {}
         if entry.get("url"):
             jobs.append((entry["url"], version_dir / filename, str(entry.get("sha1") or "").lower()))
@@ -1236,14 +1492,14 @@ def _rust_ensure_minecraft_files(progress=None, cancel=None) -> Path:
     index_path = RUST_MINECRAFT_DIR / "assets" / "indexes" / f"{asset_index.get('id')}.json"
     if asset_index.get("url"):
         if progress:
-            progress(0, 0, "Mengunduh asset index Minecraft 26.3…")
+            progress(0, 0, f"Mengunduh asset index Minecraft {version}…")
         index_path.parent.mkdir(parents=True, exist_ok=True)
         if not (index_path.is_file() and asset_index.get("sha1")
                 and _sha1_of_file(index_path) == str(asset_index["sha1"]).lower()):
             r = requests.get(asset_index["url"], headers=HEADERS, timeout=120)
             r.raise_for_status()
             if asset_index.get("sha1") and hashlib.sha1(r.content).hexdigest().lower() != str(asset_index["sha1"]).lower():
-                raise RuntimeError("Asset index Minecraft 26.3 tidak cocok dengan SHA-1-nya.")
+                raise RuntimeError(f"Asset index Minecraft {version} tidak cocok dengan SHA-1-nya.")
             index_path.write_bytes(r.content)
         objects = (json.loads(index_path.read_text(encoding="utf-8")).get("objects") or {})
         for entry in objects.values():
@@ -1255,7 +1511,7 @@ def _rust_ensure_minecraft_files(progress=None, cancel=None) -> Path:
 
     total = len(jobs)
     if progress:
-        progress(0, total, f"Mengunduh {total} file Minecraft {RUST_GAME_VERSION} resmi (sekali saja)…")
+        progress(0, total, f"Mengunduh {total} file Minecraft {version} resmi (sekali saja)…")
     for i, (url, dest, expected_sha1) in enumerate(jobs, 1):
         _check_cancel()
         if dest.is_file() and expected_sha1 and _sha1_of_file(dest) == expected_sha1:
@@ -1276,7 +1532,7 @@ def _rust_ensure_minecraft_files(progress=None, cancel=None) -> Path:
             raise RuntimeError(f"Checksum file Minecraft tidak cocok: {dest.name}")
         os.replace(tmp, dest)
         if progress:
-            progress(i, total, f"Mengunduh file Minecraft {RUST_GAME_VERSION}… {i}/{total}")
+            progress(i, total, f"Mengunduh file Minecraft {version}… {i}/{total}")
     _check_cancel()
     return version_dir / "server.jar"
 
@@ -1386,22 +1642,23 @@ def _ensure_rust_jdk(progress=None, cancel=None):
     resolve_java biasa bisa mengembalikan JRE (unduhan pertama rantai
     kandidat), yang cukup untuk menjalankan game Java tapi gagal di
     prepare karena exporter harus dikompilasi dengan javac. Bila javac
-    tidak ada di home hasil resolve, unduh JDK Temurin 25 langsung
-    (menggantikan folder java-25) di Windows/Linux/macOS."""
-    java_exe = resolve_java(RUST_JAVA_MAJOR, True, progress, cancel)
+    tidak ada di home hasil resolve, unduh JDK Temurin langsung
+    (menggantikan folder java-<major>) di Windows/Linux/macOS."""
+    major = _rust_java_major()
+    java_exe = resolve_java(major, True, progress, cancel)
     home = Path(java_exe).parent.parent
     javac_name = "javac.exe" if os.name == "nt" else "javac"
     if (home / "bin" / javac_name).is_file():
         return java_exe, str(home)
     if progress:
-        progress(0, 0, f"Runtime Java {RUST_JAVA_MAJOR} yang ada tidak berisi javac (JRE) — "
-                       f"mengunduh JDK {RUST_JAVA_MAJOR} untuk menyiapkan resource…")
+        progress(0, 0, f"Runtime Java {major} yang ada tidak berisi javac (JRE) — "
+                       f"mengunduh JDK {major} untuk menyiapkan resource…")
     machine = platform.machine().lower().replace(" ", "")
     arches = ["aarch64", "x64"] if machine in ("arm64", "aarch64") else ["x64"]
     last_error = None
     for arch in arches:
         try:
-            exe = _download_java_arch(RUST_JAVA_MAJOR, arch, "jdk", progress, cancel)
+            exe = _download_java_arch(major, arch, "jdk", progress, cancel)
             home = Path(exe).parent.parent
             if (home / "bin" / javac_name).is_file():
                 if os.name != "nt":
@@ -1416,16 +1673,16 @@ def _ensure_rust_jdk(progress=None, cancel=None):
         except Exception as exc:  # noqa: BLE001 - coba arsitektur berikutnya
             last_error = exc
     raise RuntimeError(
-        f"JDK {RUST_JAVA_MAJOR} (javac) dibutuhkan untuk menyiapkan resource CxW Rust System, "
+        f"JDK {major} (javac) dibutuhkan untuk menyiapkan resource CxW Rust System, "
         f"tapi tidak bisa disiapkan: {last_error}")
 
 
 def ensure_rust_system_prepared(mc_dir: str = "", progress=None, cancel=None, log=None) -> Path:
-    """Prepare CxW Rust System resources, downloading Minecraft 26.3 files itself.
+    """Prepare CxW Rust System resources, downloading the pinned Minecraft files itself.
 
     No official launcher run is required on any desktop OS: the official
-    26.3 files are downloaded into CxW Rust System's managed folder
-    (RUST_MINECRAFT_DIR), then the bundled cxw-rust-prepare binary
+    files are downloaded into CxW Rust System's managed folder
+    (RUST_MINECRAFT_DIR), then the cxw-rust-prepare binary
     prepares resources from them (research lock copied into the writable
     per-user data folder; Mojang's republished 26.3 version file handled
     via the pinned-manifest fallback; Java 25 via resolve_java). The
@@ -1464,20 +1721,20 @@ def ensure_rust_system_prepared(mc_dir: str = "", progress=None, cancel=None, lo
             if submodule_mods.is_dir():
                 shutil.copytree(submodule_mods, mods_dest)
     if progress:
-        progress(0, 0, f"Menyiapkan Java {RUST_JAVA_MAJOR}…")
+        progress(0, 0, f"Menyiapkan Java {_rust_java_major()}…")
     java_exe, java_home = _ensure_rust_jdk(progress, cancel)
     server_jar = _rust_ensure_minecraft_files(progress, cancel)
     env = dict(os.environ)
     env["JAVA_HOME"] = java_home
     env["CXW_SERVER_JAR"] = str(server_jar)
     env["CXW_MINECRAFT_DIR"] = str(RUST_MINECRAFT_DIR)
-    output = RUST_SYSTEM_DIR / ".local" / "cxw-rust-system" / RUST_GAME_VERSION
+    output = RUST_SYSTEM_DIR / ".local" / "cxw-rust-system" / _rust_game_version()
     tmp_output = output.with_name(output.name + ".tmp")
     _remove_rust_dir(tmp_output)  # stale temp folder from a cancelled/killed prepare
     tmp_output.parent.mkdir(parents=True, exist_ok=True)
     try:
         if progress:
-            progress(0, 0, "Menyiapkan resource CxW Rust System dari file Minecraft 26.3…")
+            progress(0, 0, f"Menyiapkan resource CxW Rust System dari file Minecraft {_rust_game_version()}…")
         cmd = [str(prepare_exe), "--prepare", "--server-jar", str(server_jar),
                "--minecraft-dir", str(RUST_MINECRAFT_DIR), "--root", str(RUST_SYSTEM_DIR),
                "--output", str(tmp_output)]
@@ -1486,7 +1743,7 @@ def ensure_rust_system_prepared(mc_dir: str = "", progress=None, cancel=None, lo
             tail = "\n".join(lines[-15:])
             raise RuntimeError(
                 f"Penyiapan CxW Rust System gagal (kode {code}). Pastikan koneksi internet tersedia "
-                f"untuk mengunduh file Minecraft {RUST_GAME_VERSION} resmi (sekali saja).\n{tail}")
+                f"untuk mengunduh file Minecraft {_rust_game_version()} resmi (sekali saja).\n{tail}")
         if not _rust_resources_complete(tmp_output):
             raise RuntimeError(
                 "Penyiapan selesai tetapi hasil resource tidak lolos validasi "

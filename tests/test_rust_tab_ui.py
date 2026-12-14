@@ -58,7 +58,7 @@ class RustTabUiTest(unittest.TestCase):
         exe = self.tmp / launcher_core.RUST_SYSTEM_BINARY
         exe.write_bytes(b"MZ")
         launcher_core._find_rust_system_executable = lambda settings=None: (exe, "test")
-        ctx = SimpleNamespace(
+        self.ctx = ctx = SimpleNamespace(
             settings=_Settings(str(self.tmp / "mc")),
             log=SimpleNamespace(emit=lambda *a: None),
             accounts=SimpleNamespace(active=None),
@@ -91,6 +91,32 @@ class RustTabUiTest(unittest.TestCase):
         # Satu halaman Play langsung di bawah banner, tanpa navbar Play/Skins.
         self.assertFalse(hasattr(self.tab, "_rust_tab_buttons"))
         self.assertFalse(hasattr(self.tab, "skin_panel"))
+
+    def test_installation_tab_install_state_when_not_prepared(self):
+        tab = launcher_main.RustInstallationTab(self.ctx)
+        self.assertEqual(tab.install_btn.text(), "Install")
+        self.assertTrue(tab.install_btn.isEnabled())
+
+    def test_installation_tab_installed_state_when_prepared(self):
+        write_complete(self.final)
+        (launcher_core.RUST_SYSTEM_DIR / launcher_core.RUST_PREPARE_BINARY).write_bytes(b"MZ")
+        tab = launcher_main.RustInstallationTab(self.ctx)
+        self.assertEqual(tab.install_btn.text(), "Installed")
+        self.assertFalse(tab.install_btn.isEnabled())
+
+    def test_installation_tab_android_unavailable(self):
+        tab = launcher_main.RustInstallationTab(self.ctx)
+        with unittest.mock.patch.dict(os.environ, {"ANDROID_ARGUMENT": "1"}):
+            tab._refresh_status()
+        self.assertIn("belum tersedia di Android", tab.status.text())
+        self.assertFalse(tab.install_btn.isEnabled())
+
+    def test_edition_tab_order_play_skins_installation(self):
+        from PyQt6.QtWidgets import QWidget
+        page = launcher_main.EditionPage("CXW RUST SYSTEM")
+        for name in ("Play", "Skins", "Installation"):
+            page.add_tab(name, QWidget())
+        self.assertEqual(list(page.buttons), ["Play", "Skins", "Installation"])
 
     def test_install_click_prepares_without_launching(self):
         # Belum terinstal: klik tombol Install -> mulai install, game TIDAK dibuka.

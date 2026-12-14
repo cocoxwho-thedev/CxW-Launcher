@@ -1,4 +1,4 @@
-# CxW Launcher 2.23.13.2
+# CxW Launcher 2.23.14.0
 
 [![Latest release](https://img.shields.io/github/v/release/cocoxwho-thedev/CxW-Launcher?label=latest%20release)](https://github.com/cocoxwho-thedev/CxW-Launcher/releases/latest)
 [![License: LGPL-3.0](https://img.shields.io/badge/license-LGPL-green)](LICENSE)
@@ -16,7 +16,7 @@ Install with `apt`, **not** plain `dpkg -i`: dpkg does not resolve dependencies,
 
 ```sh
 sudo apt update
-sudo apt install ./CxWLaunchersetup-amd64-2.23.13.2.deb   # apt installs the Depends list automatically
+sudo apt install ./CxWLaunchersetup-amd64-2.23.14.0.deb   # apt installs the Depends list automatically
 ```
 
 If a previous `sudo dpkg -i cxw.deb` already left the package unconfigured ("dependency problems prevent configuration of cxw-launcher"), repair it with `sudo apt -f install`. The portable ZIP's `install_linux.sh` checks for the same runtime libraries and offers to install them with apt, and the `cxwlauncher` command prints the exact apt command when those libraries are missing instead of failing silently.
@@ -58,11 +58,11 @@ OptiFine opens its graphical installer through `javaw.exe` on Windows, without a
 
 ## CxW Rust System
 
-The page labelled **CxW Rust System** is the full Rust-native Minecraft: Java Edition 26.3 engine — rebranded end-to-end in source as **CxW Rust System** (with Ely.by login support), and **embedded directly in CxW Launcher**: every desktop package (Windows x64/ARM64, Linux amd64/ARM64, macOS Intel/Apple Silicon) bundles the `cxw-rust-system` client and `cxw-rust-prepare` binaries beside the launcher executable. Nothing is downloaded at runtime; pressing Play prepares resources once from your own Minecraft: Java Edition 26.3 copy (Java 25 is fetched automatically when missing) and launches the bundled binary in place — no JVM runs the game itself. Your active CxW account (Ely.by, Microsoft, or offline) is handed to the game through its session-file Launch API. When the game runs, the OS shows it as **CxW Rust System** with the CxW icon on the launcher background color (Windows taskbar grouping/AUMID, Linux `.desktop` entry, macOS `CxW Rust System.app`), and its title screen and window title carry the CxW Rust System name natively.
+The page labelled **CxW Rust System** is the full Rust-native Minecraft: Java Edition 26.3 engine — rebranded end-to-end in source as **CxW Rust System** (with Ely.by login support). Its navbar is **Play · Skins · Installation**: the **Installation** tab (right of Skins) shows the release for your device and its **Install** button downloads the official engine release for your OS/architecture from [cocoxwho-thedev/CxW-Rust-System](https://github.com/cocoxwho-thedev/CxW-Rust-System/releases) (SHA-256 verified) and then prepares the game files once — the pinned official Minecraft files are downloaded from Mojang's public servers with SHA-1 verification, and Java 25 is fetched automatically when missing. Play then launches the installed native binary directly — no JVM runs the game itself. Your active CxW account (Ely.by, Microsoft, or offline) is handed to the game through its session-file Launch API. When the game runs, the OS shows it as **CxW Rust System** with the CxW icon on the launcher background color (Windows taskbar grouping/AUMID, Linux `.desktop` entry, macOS `CxW Rust System.app`), and its title screen and window title carry the CxW Rust System name natively.
 
-The same engine also lives in its own repository — [cocoxwho-thedev/CxW-Rust-System](https://github.com/cocoxwho-thedev/CxW-Rust-System) — with standalone release builds for Windows, Linux, and macOS. In this repository that repository is referenced as the `rust-edition/` submodule, so the embedded system and the standalone system are one codebase, built from source at packaging time. Resources prepared by 2.23.11.4 under the old data folder are reused when present, and the legacy `rust_edition_executable` setting still works as an override alias for manually choosing a binary.
+The engine is no longer bundled into CxW Launcher packages; the same codebase lives in its own repository with standalone release builds for Windows, Linux, and macOS (x64 and ARM64), and the launcher's **Installation** tab installs the matching one. In this repository that repository is still referenced as the `rust-edition/` submodule for source runs. Resources prepared by 2.23.11.4 under the old data folder are reused when present, and the legacy `rust_edition_executable` setting still works as an override alias for manually choosing a binary. On Android the CxW Rust System engine is not yet available.
 
-CxW Rust System requires your own legally obtained Minecraft: Java Edition 26.3 (played at least once); it ships no Minecraft files and contains no Mojang code or assets — resources are prepared locally from your copy by the bundled prepare tool. The engine is based on an upstream LGPL-3.0 project with Ely.by login support; see the CxW-Rust-System repository's `NOTICE` file for the full attribution. CxW Rust System is an independent community project, not an official Minecraft product.
+CxW Launcher ships no Minecraft files and contains no Mojang code or assets — game files are downloaded from Mojang's public servers at install time and resources are prepared locally by the prepare tool. The engine is based on an upstream LGPL-3.0 project with Ely.by login support; see the CxW-Rust-System repository's `NOTICE` file for the full attribution. CxW Rust System is an independent community project, not an official Minecraft product.
 
 ### Launcher preview
 
