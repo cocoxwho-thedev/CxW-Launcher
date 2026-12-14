@@ -118,6 +118,11 @@ class RustTabUiTest(unittest.TestCase):
             page.add_tab(name, QWidget())
         self.assertEqual(list(page.buttons), ["Play", "Skins", "Installation"])
 
+    def test_launcher_app_icon_is_app_logo(self):
+        qicon = launcher_main.launcher_app_icon()
+        self.assertFalse(qicon.isNull())
+        self.assertFalse(qicon.pixmap(32, 32).isNull())
+
     def test_install_click_prepares_without_launching(self):
         # Belum terinstal: klik tombol Install -> mulai install, game TIDAK dibuka.
         calls = []

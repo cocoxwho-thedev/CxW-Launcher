@@ -3754,6 +3754,19 @@ class RustInstallationTab(QWidget):
         self._refresh_status()
 
 
+def launcher_app_icon():
+    """Icon jendela/taskbar CxW Launcher: logo aplikasi, bukan creeper.
+
+    Windows menampilkan icon ini untuk tombol taskbar aplikasi; AUMID
+    eksplisit tanpa shortcut yang cocok justru membuatnya generik, jadi
+    startup tidak memasangnya (lihat main())."""
+    for candidate in ("app_icon.ico", "app_icon.png"):
+        path = config.resource_path(os.path.join("assets", candidate))
+        if os.path.isfile(path):
+            return QIcon(path)
+    return icon("creeper")
+
+
 class SplashScreen(QWidget):
     def __init__(self):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
@@ -3882,7 +3895,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(config.APP_NAME)
         self.resize(1440, 900)
         self.setMinimumSize(940, 620)
-        self.setWindowIcon(icon("creeper"))
+        self.setWindowIcon(launcher_app_icon())
         central = QWidget(); central.setObjectName("content")
         shell = QVBoxLayout(central); shell.setContentsMargins(0, 0, 0, 0); shell.setSpacing(0)
         self.title_bar = LauncherTitleBar(self)
@@ -4338,15 +4351,15 @@ def main():
     app.setApplicationDisplayName(config.APP_NAME)
     if sys.platform.startswith("linux") and hasattr(app, "setDesktopFileName"):
         app.setDesktopFileName("cxwlauncher")
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(launcher_core.WINDOWS_LAUNCHER_AUMID)
-        except (AttributeError, OSError):
-            pass
+    # Jangan pasang AppUserModelID eksplisit di proses: tanpa shortcut
+    # yang membawa AUMID yang sama (build portable tidak punya shortcut),
+    # Windows tidak menemukan icon untuk AUMID itu dan tombol taskbar
+    # tampil generik. Tanpa AUMID eksplisit, Windows memakai icon
+    # window/exe (launcher_app_icon) sebagaimana mestinya. Jendela game
+    # tetap diberi WINDOWS_LAUNCHER_AUMID oleh brand_rust_window.
     app.setFont(QFont("Inter", 10))
     app.setStyleSheet(ui_styles.STYLESHEET)
-    app.setWindowIcon(icon("creeper"))
+    app.setWindowIcon(launcher_app_icon())
     splash = SplashScreen()
     splash.show()
     app.processEvents()

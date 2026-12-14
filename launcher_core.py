@@ -463,9 +463,11 @@ def resolve_java(required: int, auto_download: bool = True, progress=None, cance
 # missing, via the standard Java resolver); Play launches the installed
 # CxW-Rust-System binary directly. Worlds prepared by 2.23.11.4 under the
 # old data folder name are reused when present.
-# Windows AppUserModelID of the launcher itself (set at startup in main.py);
-# the Rust game window gets the same ID so Windows groups it under the
-# CxW Launcher taskbar button instead of a separate game button.
+# Windows AppUserModelID given to the Rust game window so Windows groups it
+# under the CxW Launcher taskbar button instead of a separate game button.
+# The launcher process itself deliberately does not set it explicitly (see
+# main()): without a shortcut carrying the same ID, Windows would show a
+# generic taskbar icon for the launcher instead of its window/exe icon.
 WINDOWS_LAUNCHER_AUMID = "CoCoXWho.CxWLauncher"
 RUST_SYSTEM_REPO = "cocoxwho-thedev/CxW-Rust-System"
 RUST_SYSTEM_DIR = config.BASE_DIR / "cxw-rust-system"
