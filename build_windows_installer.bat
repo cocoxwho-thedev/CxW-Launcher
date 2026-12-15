@@ -11,13 +11,8 @@ if /I "%BUILD_MACHINE%"=="aarch64" set "BUILD_ARCH=arm64"
 if /I "%BUILD_MACHINE%"=="amd64" set "BUILD_ARCH=x64"
 if /I "%BUILD_MACHINE%"=="x86_64" set "BUILD_ARCH=x64"
 if not defined BUILD_ARCH goto :err
-call build_rust_edition.bat || goto :err
-if not exist "rust-edition\target\release\cxw-rust-system.exe" goto :err
-if not exist "rust-edition\target\release\cxw-rust-prepare.exe" goto :err
-copy /y "rust-edition\target\release\cxw-rust-system.exe" "dist\CxWLauncher\cxw-rust-system.exe" >nul || goto :err
-copy /y "rust-edition\target\release\cxw-rust-prepare.exe" "dist\CxWLauncher\cxw-rust-prepare.exe" >nul || goto :err
-copy /y "rust-edition\research-lock.json" "dist\CxWLauncher\research-lock.json" >nul || goto :err
-xcopy /e /i /q "rust-edition\mods" "dist\CxWLauncher\mods" >nul || goto :err
+REM CxW Rust System engine is no longer bundled into the launcher package;
+REM the Installation tab downloads its official release on first use.
 if exist "dist\CxWLauncherPayload.zip" del /q "dist\CxWLauncherPayload.zip"
 python tools\zip_payload.py || goto :err
 python -m PyInstaller --noconfirm --clean --onefile --windowed --icon assets\setup_icon.ico ^

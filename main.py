@@ -3194,10 +3194,10 @@ def _rust_no_resources(output: str) -> bool:
 
 
 class RustEditionTab(QWidget):
-    """CxW Rust System — sistem game Rust native (login Ely.by) yang
-    dibangun dari source dan dibundel native di dalam CxW Launcher. Play
-    menyiapkan resource (sekali saja, dari file resmi Minecraft 26.3) lalu
-    menjalankan binary bundled langsung — tanpa unduhan game eksternal."""
+    """CxW Rust System — sistem game Rust native (login Ely.by). Play
+    menyiapkan resource (sekali saja, dari file resmi Minecraft sesuai pin
+    engine) lalu menjalankan binary native langsung. Engine dipasang dari
+    tab Installation (release resmi per OS/arch), bukan lagi dibundel."""
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
@@ -3254,18 +3254,13 @@ class RustEditionTab(QWidget):
         self.account_btn = QPushButton("Login akun…"); self.account_btn.setObjectName("ghost")
         self.account_btn.setToolTip("Login Microsoft, Ely.by, atau Offline untuk CxW Rust System")
         self.account_btn.clicked.connect(self._add_account)
-        self.prepare_btn = QPushButton("Siapkan resource…"); self.prepare_btn.setObjectName("ghost")
-        self.prepare_btn.setToolTip("Siapkan CxW Rust System: file resmi Minecraft: Java Edition 26.3 diunduh otomatis ke folder terkelola CxW (sekali saja, tanpa launcher resmi; Java 25 ikut disiapkan bila belum ada).")
-        self.prepare_btn.clicked.connect(self._prepare_or_cancel)
-        right_row.addStretch(1); right_row.addWidget(self.account_btn); right_row.addWidget(self.folder_btn); right_row.addWidget(self.prepare_btn); right_row.addWidget(self.github_btn)
+        right_row.addStretch(1); right_row.addWidget(self.account_btn); right_row.addWidget(self.folder_btn); right_row.addWidget(self.github_btn)
         row.setColumnStretch(0, 1); row.setColumnStretch(2, 1)
         row.addWidget(left, 0, 0); row.addWidget(self.play, 0, 1, Qt.AlignmentFlag.AlignCenter)
         row.addWidget(right, 0, 2)
         v.addWidget(bar)
 
-        note = QLabel("CxW Rust System adalah Minecraft: Java Edition 26.3 yang ditulis ulang dalam Rust (dengan login Ely.by), dibangun dari source dan direbrand 100% menjadi CxW Rust System oleh CoCo X Who. Binary-nya dibundel native di dalam paket CxW Launcher, jadi tidak ada unduhan game eksternal: tekan Play dan resource disiapkan sekali saja: file resmi Minecraft: Java Edition 26.3 diunduh otomatis ke folder terkelola CxW Rust System di Windows, Linux, dan macOS — tanpa perlu pernah menjalankan launcher resmi (Java 25 ikut disiapkan bila belum ada). Akun aktif CxW (Ely.by/Microsoft/Offline) diteruskan ke game lewat session-file. Engine yang sama juga dirilis standalone di github.com/cocoxwho-thedev/CxW-Rust-System. Bukan produk resmi Mojang/Microsoft.")
-        note.setObjectName("subtle"); note.setWordWrap(True); note.setContentsMargins(28, 24, 28, 24)
-        v.addWidget(note); v.addStretch(1)
+        v.addStretch(1)
         layout = QVBoxLayout(self); layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(scroll_wrap(inner), 1)
         if hasattr(ctx, "account_changed"):
@@ -3301,6 +3296,10 @@ class RustEditionTab(QWidget):
     def _refresh_status(self):
         if getattr(self, "_worker", None) is not None and self._worker.isRunning():
             return
+        if launcher_core._is_android():
+            self.status.setText("CxW Rust System belum tersedia di Android.")
+            self.play.setEnabled(False); self.play.setText("Not available"); self.play.setToolTip("")
+            return
         try:
             executable = self._executable()
             runnable = executable is not None and (os.name == "nt" or os.access(executable, os.X_OK))
@@ -3314,46 +3313,30 @@ class RustEditionTab(QWidget):
         self.status.setToolTip(str(executable) if executable else "")
         if executable is None:
             self.status.setText(
-                "CxW Rust System belum tersedia di instalasi ini. Perbarui CxW Launcher, unduh build "
-                "standalone dari GitHub CxW-Rust-System, atau build dari source (folder rust-edition).")
+                "CxW Rust System belum terpasang di perangkat ini. Buka tab Installation "
+                "(di samping Skins) lalu tekan Install untuk mengunduh release resminya.")
             self.play.setEnabled(False)
             self.play.setText("Not available")
-            self.prepare_btn.setText("Siapkan resource…")
+            self.play.setToolTip("Pasang dari tab Installation.")
         elif not status["prepared"]:
-            self.status.setText("Terbundel native — tekan Install untuk menyiapkan (file 26.3 diunduh otomatis ke folder terkelola CxW, sekali saja).")
+            self.status.setText("Engine terpasang — tekan Install untuk menyiapkan resource game (file Minecraft resmi diunduh otomatis ke folder terkelola CxW, sekali saja).")
             self.play.setEnabled(True)
             self.play.setText("Install")
-            self.play.setToolTip("Install CxW Rust System: unduh file resmi Minecraft 26.3 dan siapkan resource game (sekali saja).")
-            self.prepare_btn.setText("Siapkan resource…")
+            self.play.setToolTip("Install CxW Rust System: unduh file resmi Minecraft dan siapkan resource game (sekali saja).")
         elif runnable:
-            self.status.setText(f"Siap dijalankan · v{config.APP_VERSION} · Minecraft 26.3 dalam Rust · tanpa JVM")
+            self.status.setText(f"Siap dijalankan · v{config.APP_VERSION} · Minecraft {status['game_version']} dalam Rust · tanpa JVM")
             self.play.setEnabled(True)
             self.play.setText("Play")
             self.play.setToolTip("")
-            self.prepare_btn.setText("Siapkan ulang resource…")
         else:
             self.status.setText("Executable CxW Rust System tidak ditandai dapat dijalankan.")
             self.play.setEnabled(False)
             self.play.setText("Not available")
-            self.prepare_btn.setText("Siapkan ulang resource…")
-
-    def _prepare_or_cancel(self):
-        if getattr(self, "_worker", None) is not None and self._worker.isRunning():
-            self._worker.cancel_event.set()
-            self.status.setText("Membatalkan penyiapan…")
-            return
-        # Siapkan ulang: buang resource yang ada dulu agar benar-benar
-        # disiapkan ulang (bukan memakai yang sudah valid apa adanya).
-        resources = launcher_core.rust_system_resources()
-        if resources is not None:
-            launcher_core._remove_rust_dir(resources)
-        self._start_prepare()
 
     def _start_prepare(self):
         if getattr(self, "_worker", None) is not None and self._worker.isRunning():
             return
         self.play.setEnabled(False)
-        self.prepare_btn.setText("Batalkan penyiapan")
         self.status.setText("Menyiapkan CxW Rust System…")
         self._worker = RustPrepareWorker(self.ctx.settings.minecraft_dir, self)
         self._worker.progress.connect(self._on_prepare_progress)
@@ -3394,14 +3377,17 @@ class RustEditionTab(QWidget):
         if self._rust_process is not None and self._rust_process.poll() is None:
             self.status.setText("CxW Rust System sedang berjalan.")
             return
+        if launcher_core._is_android():
+            self.status.setText("CxW Rust System belum tersedia di Android.")
+            return
         executable = self._executable()
         if executable is None:
             self._refresh_status()
             QMessageBox.warning(
                 self, config.JAVA_RUST_REWRITE_NAME,
-                "CxW Rust System belum tersedia di instalasi ini.\n\n"
-                "Paket resmi CxW Launcher sudah membundelnya — perbarui CxW Launcher, unduh build "
-                "standalone dari GitHub CxW-Rust-System, atau build dari source di folder rust-edition.")
+                "CxW Rust System belum terpasang di perangkat ini.\n\n"
+                "Buka tab Installation (di samping Skins) lalu tekan Install untuk mengunduh "
+                "release resmi CxW Rust System, atau build dari source di folder rust-edition.")
             return
         resources = launcher_core.rust_system_resources()
         if resources is None:
@@ -3603,6 +3589,184 @@ class RustEditionTab(QWidget):
 
 
 
+class RustInstallWorker(QThread):
+    """Pasang CxW Rust System dari release resmi (bila perlu), lalu siapkan resource game."""
+
+    progress = pyqtSignal(int, int, str)
+    log_line = pyqtSignal(str)
+    done = pyqtSignal(object)
+    failed = pyqtSignal(str)
+    cancelled = pyqtSignal()
+
+    def __init__(self, settings, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.cancel_event = threading.Event()
+
+    def run(self):
+        def prog(done, total, text=""):
+            self.progress.emit(int(done), int(total), str(text))
+        try:
+            prog(0, 0, "Memeriksa release CxW Rust System…")
+            client, _source = launcher_core._find_rust_system_executable(self.settings)
+            prepare = launcher_core.rust_system_prepare_executable(self.settings)
+            if client is None or prepare is None:
+                launcher_core.install_rust_system_release(
+                    prog, self.cancel_event, self.log_line.emit)
+            launcher_core.ensure_rust_system_prepared(
+                "", prog, self.cancel_event, self.log_line.emit)
+            self.done.emit({})
+        except launcher_core.JavaDownloadCancelled:
+            self.cancelled.emit()
+        except Exception as e:  # noqa: BLE001
+            self.failed.emit(str(e) or e.__class__.__name__)
+
+
+class RustInstallationTab(QWidget):
+    """Tab Installation CxW Rust System: status release perangkat ini + Install satu-klik.
+
+    Install mengunduh release engine resmi untuk OS/arch ini bila binary
+    bundel tidak ditemukan (verifikasi SHA-256, extract aman), lalu
+    menyiapkan file game Minecraft sesuai pin engine (sekali saja)."""
+
+    def __init__(self, ctx):
+        super().__init__()
+        self.ctx = ctx
+        self._worker = None
+        v = QVBoxLayout(self); v.setContentsMargins(24, 24, 24, 24)
+        card = QFrame(); card.setObjectName("card")
+        cv = QVBoxLayout(card); cv.setContentsMargins(24, 22, 24, 22); cv.setSpacing(12)
+        title = QLabel("Installation"); title.setObjectName("h2")
+        body = QLabel(
+            "Release resmi CxW Rust System untuk perangkat ini, diunduh dari "
+            f"github.com/{launcher_core.RUST_SYSTEM_REPO}. Tekan Install: engine "
+            "diunduh dan diverifikasi bila belum ada, lalu file game Minecraft "
+            "sesuai pin engine disiapkan sekali saja (Java ikut disiapkan bila belum ada).")
+        body.setWordWrap(True); body.setObjectName("subtle")
+        self.status = QLabel(""); self.status.setObjectName("subtle"); self.status.setWordWrap(True)
+        self.detail = QLabel(""); self.detail.setObjectName("subtle"); self.detail.setWordWrap(True)
+        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        row = QHBoxLayout()
+        self.install_btn = QPushButton("Install"); self.install_btn.setObjectName("primary")
+        self.install_btn.clicked.connect(self._install_or_cancel)
+        folder_btn = QPushButton("Buka folder"); folder_btn.setObjectName("ghost")
+        folder_btn.clicked.connect(lambda: open_folder(launcher_core.RUST_SYSTEM_DIR))
+        release_btn = QPushButton("Release di GitHub ↗"); release_btn.setObjectName("ghost")
+        release_btn.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl(f"https://github.com/{launcher_core.RUST_SYSTEM_REPO}/releases/latest")))
+        row.addWidget(self.install_btn); row.addWidget(folder_btn); row.addWidget(release_btn); row.addStretch(1)
+        cv.addWidget(title); cv.addWidget(body); cv.addWidget(self.status); cv.addWidget(self.detail); cv.addLayout(row)
+        v.addWidget(card); v.addStretch(1)
+        self._refresh_status()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._refresh_status()
+
+    def _refresh_status(self):
+        if getattr(self, "_worker", None) is not None and self._worker.isRunning():
+            return
+        try:
+            android = launcher_core._is_android()
+            executable, source = launcher_core._find_rust_system_executable(self.ctx.settings)
+            prepared = launcher_core.rust_system_resources() is not None
+            contract = launcher_core._rust_prepare_contract()
+        except Exception:  # noqa: BLE001 - status tidak boleh menggagalkan tab
+            self.status.setText("Status CxW Rust System belum bisa diperiksa.")
+            self.detail.setText("")
+            self.install_btn.setEnabled(False)
+            return
+        if android:
+            self.status.setText("CxW Rust System belum tersedia di Android.")
+            self.detail.setText("Engine desktop Windows/Linux/macOS tidak berjalan di Android; "
+                                "pakai CxW Launcher Android untuk Minecraft Java Edition di perangkat ini.")
+            self.install_btn.setText("Install")
+            self.install_btn.setEnabled(False)
+            return
+        prepare_exe = launcher_core.rust_system_prepare_executable(self.ctx.settings)
+        names = launcher_core.rust_release_asset_names()
+        self.detail.setText(
+            f"Engine: {executable or 'belum terpasang — akan diunduh dari release terbaru'}\n"
+            f"Sumber: {source or '-'}\n"
+            f"Versi engine: {contract.get('engine_version') or '-'} · Minecraft {contract.get('minecraft')}\n"
+            f"Resource game: {'siap' if prepared else 'belum disiapkan'}\n"
+            f"Release untuk perangkat ini: {names[0] if names else 'tidak tersedia'}")
+        if prepared and executable is not None and prepare_exe is not None:
+            self.status.setText("CxW Rust System terpasang dan siap dimainkan dari tab Play.")
+            self.install_btn.setText("Installed")
+            self.install_btn.setEnabled(False)
+        elif executable is None or prepare_exe is None:
+            self.status.setText("Engine belum terpasang di perangkat ini — tekan Install untuk mengunduh release resminya, lalu menyiapkan file game (sekali saja).")
+            self.install_btn.setText("Install")
+            self.install_btn.setEnabled(True)
+        else:
+            self.status.setText(f"Engine terpasang ({source}) — tekan Install untuk menyiapkan file game Minecraft {contract.get('minecraft')} (sekali saja).")
+            self.install_btn.setText("Install")
+            self.install_btn.setEnabled(True)
+
+    def _install_or_cancel(self):
+        if getattr(self, "_worker", None) is not None and self._worker.isRunning():
+            self._worker.cancel_event.set()
+            self.status.setText("Membatalkan instalasi…")
+            return
+        if launcher_core._is_android():
+            return
+        self.install_btn.setText("Batalkan instalasi")
+        self.status.setText("Memasang CxW Rust System…")
+        self._worker = RustInstallWorker(self.ctx.settings, self)
+        self._worker.progress.connect(self._on_progress)
+        self._worker.log_line.connect(self.ctx.log.emit)
+        self._worker.done.connect(self._on_done)
+        self._worker.failed.connect(self._on_failed)
+        self._worker.cancelled.connect(self._on_cancelled)
+        self._worker.start()
+
+    def _on_progress(self, done, total, text):
+        if text:
+            self.status.setText(text)
+        if total > 0:
+            self.ctx.report_activity("rust-system-install", "Instalasi CxW Rust System", text, done, total)
+
+    def _refresh_play_tab(self):
+        rust_page = getattr(self.window(), "rust", None)
+        play = rust_page.stack.widget(0) if rust_page is not None and rust_page.stack.count() else None
+        if play is not None and hasattr(play, "_refresh_status"):
+            play._refresh_status()
+
+    def _on_done(self, _info):
+        self.ctx.finish_activity("rust-system-install", "CxW Rust System terpasang.")
+        self._worker = None
+        self._refresh_status()
+        self._refresh_play_tab()
+        self.ctx.log.emit("[rust-system] Instalasi CxW Rust System selesai.")
+
+    def _on_failed(self, message):
+        self.ctx.finish_activity("rust-system-install", f"Gagal: {message}")
+        self._worker = None
+        self.status.setText(f"Gagal memasang CxW Rust System: {message}")
+        self._refresh_status()
+        QMessageBox.warning(self, config.JAVA_RUST_REWRITE_NAME, message)
+
+    def _on_cancelled(self):
+        self.ctx.finish_activity("rust-system-install", "Dibatalkan.")
+        self._worker = None
+        self.status.setText("Instalasi dibatalkan.")
+        self._refresh_status()
+
+
+def launcher_app_icon():
+    """Icon jendela/taskbar CxW Launcher: logo aplikasi, bukan creeper.
+
+    Windows menampilkan icon ini untuk tombol taskbar aplikasi; AUMID
+    eksplisit tanpa shortcut yang cocok justru membuatnya generik, jadi
+    startup tidak memasangnya (lihat main())."""
+    for candidate in ("app_icon.ico", "app_icon.png"):
+        path = config.resource_path(os.path.join("assets", candidate))
+        if os.path.isfile(path):
+            return QIcon(path)
+    return icon("creeper")
+
+
 class SplashScreen(QWidget):
     def __init__(self):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
@@ -3731,7 +3895,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(config.APP_NAME)
         self.resize(1440, 900)
         self.setMinimumSize(940, 620)
-        self.setWindowIcon(icon("creeper"))
+        self.setWindowIcon(launcher_app_icon())
         central = QWidget(); central.setObjectName("content")
         shell = QVBoxLayout(central); shell.setContentsMargins(0, 0, 0, 0); shell.setSpacing(0)
         self.title_bar = LauncherTitleBar(self)
@@ -3764,6 +3928,8 @@ class MainWindow(QMainWindow):
         self.rust.add_tab("Play", RustEditionTab(ctx))
         self.rust_skins = SkinPanel()
         self.rust.add_tab("Skins", self.rust_skins)
+        self.rust_installation = RustInstallationTab(ctx)
+        self.rust.add_tab("Installation", self.rust_installation)
 
         self.bedrock = EditionPage("MINECRAFT FOR WINDOWS", ui_styles.GREEN_LIGHT)
         self.bedrock.add_tab("Play", BedrockPlayTab(ctx))
@@ -4185,15 +4351,15 @@ def main():
     app.setApplicationDisplayName(config.APP_NAME)
     if sys.platform.startswith("linux") and hasattr(app, "setDesktopFileName"):
         app.setDesktopFileName("cxwlauncher")
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(launcher_core.WINDOWS_LAUNCHER_AUMID)
-        except (AttributeError, OSError):
-            pass
+    # Jangan pasang AppUserModelID eksplisit di proses: tanpa shortcut
+    # yang membawa AUMID yang sama (build portable tidak punya shortcut),
+    # Windows tidak menemukan icon untuk AUMID itu dan tombol taskbar
+    # tampil generik. Tanpa AUMID eksplisit, Windows memakai icon
+    # window/exe (launcher_app_icon) sebagaimana mestinya. Jendela game
+    # tetap diberi WINDOWS_LAUNCHER_AUMID oleh brand_rust_window.
     app.setFont(QFont("Inter", 10))
     app.setStyleSheet(ui_styles.STYLESHEET)
-    app.setWindowIcon(icon("creeper"))
+    app.setWindowIcon(launcher_app_icon())
     splash = SplashScreen()
     splash.show()
     app.processEvents()
