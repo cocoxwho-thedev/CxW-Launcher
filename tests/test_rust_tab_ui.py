@@ -150,6 +150,43 @@ class RustTabUiTest(unittest.TestCase):
             install_tab._on_failed("boom")
         self.assertEqual(self.tab.play.text(), "Play")
 
+    def _run_install_worker(self, client_path, client_source, prepare_path):
+        calls = {"install": [], "prepare": []}
+        worker = launcher_main.RustInstallWorker(self.ctx.settings)
+        done = []
+        worker.done.connect(lambda _info: done.append(True))
+        with unittest.mock.patch.object(
+                launcher_core, "_find_rust_system_executable",
+                lambda settings=None: (client_path, client_source)), \
+             unittest.mock.patch.object(
+                launcher_core, "rust_system_prepare_executable",
+                lambda settings=None: prepare_path), \
+             unittest.mock.patch.object(
+                launcher_core, "install_rust_system_release",
+                lambda *a, **k: calls["install"].append(True)), \
+             unittest.mock.patch.object(
+                launcher_core, "ensure_rust_system_prepared",
+                lambda *a, **k: calls["prepare"].append(True)):
+            worker.run()
+        self.assertEqual(done, [True])
+        return calls
+
+    def test_install_worker_downloads_when_engine_is_stale_bundle(self):
+        # Sisa binary bundel lama di samping launcher tidak boleh menimpa
+        # unduhan release resmi terbaru.
+        bundled_client = self.tmp / "bundled" / launcher_core.RUST_SYSTEM_BINARY
+        bundled_prepare = self.tmp / "bundled" / launcher_core.RUST_PREPARE_BINARY
+        calls = self._run_install_worker(bundled_client, "bundled", bundled_prepare)
+        self.assertEqual(calls["install"], [True])
+        self.assertEqual(calls["prepare"], [True])
+
+    def test_install_worker_skips_download_for_data_copy(self):
+        data_client = launcher_core.RUST_SYSTEM_DIR / launcher_core.RUST_SYSTEM_BINARY
+        data_prepare = launcher_core.RUST_SYSTEM_DIR / launcher_core.RUST_PREPARE_BINARY
+        calls = self._run_install_worker(data_client, "data", data_prepare)
+        self.assertEqual(calls["install"], [])
+        self.assertEqual(calls["prepare"], [True])
+
     @unittest.skipIf(os.name == "nt", "exec-bit hanya relevan di POSIX")
     def test_play_label_when_prepared_but_client_not_executable(self):
         # Binary hasil unduhan zip bisa kehilangan bit executable: status

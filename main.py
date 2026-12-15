@@ -3622,9 +3622,16 @@ class RustInstallWorker(QThread):
             self.progress.emit(int(done), int(total), str(text))
         try:
             prog(0, 0, "Memeriksa release CxW Rust System…")
-            client, _source = launcher_core._find_rust_system_executable(self.settings)
+            client, client_source = launcher_core._find_rust_system_executable(self.settings)
             prepare = launcher_core.rust_system_prepare_executable(self.settings)
-            if client is None or prepare is None:
+            prepare_is_data = prepare is not None and \
+                Path(prepare) == launcher_core.RUST_SYSTEM_DIR / launcher_core.RUST_PREPARE_BINARY
+            if client is None or prepare is None or client_source != "data" or not prepare_is_data:
+                # Unduh release resmi bila engine yang ditemukan bukan salinan
+                # folder data: sisa binary bundel lama di samping launcher
+                # (upgrade in-place tidak menghapusnya) bisa basi dan membuat
+                # penyiapan gagal walau Install ditekan di tab ini. Hanya
+                # salinan folder data yang lengkap yang tidak diunduh ulang.
                 launcher_core.install_rust_system_release(
                     prog, self.cancel_event, self.log_line.emit)
             launcher_core.ensure_rust_system_prepared(
@@ -3639,9 +3646,10 @@ class RustInstallWorker(QThread):
 class RustInstallationTab(QWidget):
     """Tab Installation CxW Rust System: status release perangkat ini + Install satu-klik.
 
-    Install mengunduh release engine resmi untuk OS/arch ini bila binary
-    bundel tidak ditemukan (verifikasi SHA-256, extract aman), lalu
-    menyiapkan file game Minecraft sesuai pin engine (sekali saja)."""
+    Install mengunduh release engine resmi untuk OS/arch ini bila engine
+    yang ditemukan bukan salinan folder data (verifikasi SHA-256, extract
+    aman), lalu menyiapkan file game Minecraft sesuai pin engine (sekali
+    saja)."""
 
     def __init__(self, ctx):
         super().__init__()
