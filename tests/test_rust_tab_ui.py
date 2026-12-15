@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -103,6 +104,62 @@ class RustTabUiTest(unittest.TestCase):
         tab = launcher_main.RustInstallationTab(self.ctx)
         self.assertEqual(tab.install_btn.text(), "Installed")
         self.assertFalse(tab.install_btn.isEnabled())
+
+    def _install_tab_hierarchy(self):
+        """Pasang tab Play + Installation di satu jendela seperti MainWindow
+        (referensi langsung rust_play_tab), agar _refresh_play_tab bekerja."""
+        from PyQt6.QtWidgets import QMainWindow
+        window = QMainWindow()
+        window.rust_play_tab = self.tab
+        install_tab = launcher_main.RustInstallationTab(self.ctx)
+        self.tab.setParent(window)
+        install_tab.setParent(window)
+        window.show()
+        self.app.processEvents()
+        return window, install_tab
+
+    def test_play_tab_refreshes_on_show(self):
+        # Install selesai di tempat lain (tab Installation): tombol masih
+        # Install sampai tab Play ditampilkan lagi, lalu harus menjadi Play.
+        self.assertEqual(self.tab.play.text(), "Install")
+        write_complete(self.final)
+        self.assertEqual(self.tab.play.text(), "Install")
+        from PyQt6.QtGui import QShowEvent
+        self.tab.showEvent(QShowEvent())
+        self.assertEqual(self.tab.play.text(), "Play")
+
+    def test_installation_done_turns_play_button_to_play(self):
+        _window, install_tab = self._install_tab_hierarchy()
+        self.assertEqual(self.tab.play.text(), "Install")
+        write_complete(self.final)
+        (launcher_core.RUST_SYSTEM_DIR / launcher_core.RUST_PREPARE_BINARY).write_bytes(b"MZ")
+        install_tab._on_done({})
+        self.assertEqual(self.tab.play.text(), "Play")
+
+    def test_installation_cancelled_refreshes_play_button(self):
+        _window, install_tab = self._install_tab_hierarchy()
+        write_complete(self.final)
+        install_tab._on_cancelled()
+        self.assertEqual(self.tab.play.text(), "Play")
+
+    def test_installation_failed_refreshes_play_button(self):
+        _window, install_tab = self._install_tab_hierarchy()
+        write_complete(self.final)
+        with unittest.mock.patch.object(launcher_main.QMessageBox, "warning",
+                                         lambda *a, **k: None):
+            install_tab._on_failed("boom")
+        self.assertEqual(self.tab.play.text(), "Play")
+
+    @unittest.skipIf(os.name == "nt", "exec-bit hanya relevan di POSIX")
+    def test_play_label_when_prepared_but_client_not_executable(self):
+        # Binary hasil unduhan zip bisa kehilangan bit executable: status
+        # Play harus memulihkannya, bukan menampilkan Not available.
+        write_complete(self.final)
+        exe = self.tab._executable()
+        os.chmod(exe, 0o644)
+        self.tab._refresh_status()
+        self.assertEqual(self.tab.play.text(), "Play")
+        self.assertTrue(os.access(exe, os.X_OK))
 
     def test_installation_tab_android_unavailable(self):
         tab = launcher_main.RustInstallationTab(self.ctx)

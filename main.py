@@ -3303,6 +3303,12 @@ class RustEditionTab(QWidget):
         try:
             executable = self._executable()
             runnable = executable is not None and (os.name == "nt" or os.access(executable, os.X_OK))
+            if executable is not None and not runnable:
+                # Hasil unduhan zip/bundel bisa kehilangan bit executable di
+                # POSIX; pulihkan agar engine yang sudah terpasang langsung
+                # menampilkan Play (jalur Play memang memperbaikinya juga).
+                launcher_core._ensure_executable(executable)
+                runnable = os.access(executable, os.X_OK)
             status = launcher_core.rust_system_status(self.ctx.settings)
         except Exception:  # noqa: BLE001 - status pemeriksaan tidak boleh menggagalkan startup
             self.status.setText("CxW Rust System belum siap diperiksa.")
@@ -3332,6 +3338,14 @@ class RustEditionTab(QWidget):
             self.status.setText("Executable CxW Rust System tidak ditandai dapat dijalankan.")
             self.play.setEnabled(False)
             self.play.setText("Not available")
+
+    def showEvent(self, event):
+        # Tab Play dibuka lagi, mis. setelah install selesai di tab
+        # Installation: segarkan label tombol agar Install langsung berubah
+        # menjadi Play tanpa harus restart launcher. Selama penyiapan
+        # sendiri berjalan, _refresh_status berhenti sendiri (guard worker).
+        super().showEvent(event)
+        self._refresh_status()
 
     def _start_prepare(self):
         if getattr(self, "_worker", None) is not None and self._worker.isRunning():
@@ -3728,8 +3742,17 @@ class RustInstallationTab(QWidget):
             self.ctx.report_activity("rust-system-install", "Instalasi CxW Rust System", text, done, total)
 
     def _refresh_play_tab(self):
-        rust_page = getattr(self.window(), "rust", None)
-        play = rust_page.stack.widget(0) if rust_page is not None and rust_page.stack.count() else None
+        # Tab Play adalah saudara kita di halaman CxW Rust System yang sama:
+        # MainWindow menyimpan referensi langsungnya (rust_play_tab); cadangan
+        # berikutnya adalah indeks tab "Play" pada stack halaman itu, bukan
+        # tebakan posisi. Tanpa ini tombol Play bisa basi menampilkan Install
+        # walau instalasi baru saja selesai.
+        window = self.window()
+        play = getattr(window, "rust_play_tab", None)
+        if play is None:
+            rust_page = getattr(window, "rust", None)
+            if rust_page is not None and rust_page.stack.count():
+                play = rust_page.stack.widget(rust_page.tabs.get("Play", 0))
         if play is not None and hasattr(play, "_refresh_status"):
             play._refresh_status()
 
@@ -3745,6 +3768,9 @@ class RustInstallationTab(QWidget):
         self._worker = None
         self.status.setText(f"Gagal memasang CxW Rust System: {message}")
         self._refresh_status()
+        # Engine mungkin sudah terunduh walau penyiapan gagal/dibatalkan:
+        # tab Play harus menampilkan Install (bukan Not available lama).
+        self._refresh_play_tab()
         QMessageBox.warning(self, config.JAVA_RUST_REWRITE_NAME, message)
 
     def _on_cancelled(self):
@@ -3752,6 +3778,7 @@ class RustInstallationTab(QWidget):
         self._worker = None
         self.status.setText("Instalasi dibatalkan.")
         self._refresh_status()
+        self._refresh_play_tab()
 
 
 def launcher_app_icon():
@@ -3925,7 +3952,8 @@ class MainWindow(QMainWindow):
         self.java.add_tab("Mods", ModsTab(ctx))
 
         self.rust = EditionPage("CXW RUST SYSTEM", ui_styles.GREEN_LIGHT)
-        self.rust.add_tab("Play", RustEditionTab(ctx))
+        self.rust_play_tab = RustEditionTab(ctx)
+        self.rust.add_tab("Play", self.rust_play_tab)
         self.rust_skins = SkinPanel()
         self.rust.add_tab("Skins", self.rust_skins)
         self.rust_installation = RustInstallationTab(ctx)

@@ -598,7 +598,18 @@ def rust_system_prepare_executable(settings=None):
 
 
 def rust_system_lock_source() -> Path:
-    """research-lock.json shipped beside the prepare binary / in the submodule."""
+    """research-lock.json shipped beside the prepare binary / in the submodule.
+
+    The copy the Installation tab downloaded into the per-user data folder
+    wins, mirroring the executable discovery below it: after an unbundled
+    install that lock (and its parent as the preparer's --root) is the one
+    matching the downloaded engine, so the live prepare contract and the
+    pinned game version cannot fall back to a stale bundled/submodule lock
+    (or to none, in portable builds) and then reject the resources the
+    downloaded engine just prepared."""
+    direct = RUST_SYSTEM_DIR / "research-lock.json"
+    if direct.is_file():
+        return direct
     for _source, directory in _rust_search_dirs():
         candidate = directory / "research-lock.json"
         if candidate.is_file():
