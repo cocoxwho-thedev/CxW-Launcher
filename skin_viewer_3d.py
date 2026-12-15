@@ -167,6 +167,108 @@ def _rot_y(a):
     return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
 
 
+def _rot_z(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+
+
+# Urutan combo di panel: nama -> (label UI, kecepatan fase per tick timer).
+ANIMATIONS = {
+    "idle": ("Diam", 0.05),
+    "walk": ("Berjalan", 0.14),
+    "run": ("Berlari", 0.24),
+    "jump": ("Melompat", 0.17),
+    "sneak": ("Jongkok", 0.07),
+    "swim": ("Berenang", 0.30),
+    "attack": ("Menyerang", 0.32),
+    "wave": ("Melambai", 0.20),
+    "sit": ("Duduk", 0.06),
+}
+_SWING = {"r_arm": 1, "l_arm": -1, "r_leg": -1, "l_leg": 1}
+
+
+def _animation_pose(animation, phase):
+    """Pose satu fase: ({bagian: (rx, ry, rz, dy)}, lean, pivot_lean_y, skala_y, dy_global).
+
+    Rotasi bagian diputar terhadap pivotnya; lean global diputar terhadap
+    (0, pivot_lean_y, 0) — tanah untuk condong biasa, tengah badan untuk
+    renang agar model tidak keluar bingkai — setelah pose bagian diterapkan.
+    """
+    s = math.sin(phase)
+    poses = {name: [0.0, 0.0, 0.0, 0.0] for name in ("head", "body", "r_arm", "l_arm", "r_leg", "l_leg")}
+    lean, lean_pivot_y, scale_y, g_dy = 0.0, 0.0, 1.0, 0.0
+    upper = ("head", "body", "r_arm", "l_arm")
+    if animation == "idle":
+        for name in upper:
+            poses[name][3] = s * 0.12
+        poses["r_arm"][0] = s * 0.06
+        poses["l_arm"][0] = -s * 0.06
+    elif animation == "walk":
+        for name, swing in _SWING.items():
+            poses[name][0] = s * 0.75 * swing
+        for name in upper:
+            poses[name][3] = abs(s) * 0.25
+    elif animation == "run":
+        poses["r_leg"][0] = s * 1.05 * _SWING["r_leg"]
+        poses["l_leg"][0] = s * 1.05 * _SWING["l_leg"]
+        poses["r_arm"][0] = s * 0.95 * _SWING["r_arm"]
+        poses["l_arm"][0] = s * 0.95 * _SWING["l_arm"]
+        for name in upper:
+            poses[name][3] = abs(s) * 0.45
+        poses["head"][0] = -0.12
+        lean = 0.22
+    elif animation == "jump":
+        air = s * s
+        poses["r_leg"][0] = -0.60 * air
+        poses["l_leg"][0] = 0.45 * air
+        poses["r_arm"][0] = -2.0 * air
+        poses["l_arm"][0] = -1.7 * air
+        poses["head"][0] = -0.08 * air
+        g_dy = air * 3.2
+    elif animation == "sneak":
+        lean, scale_y = 0.42, 0.82
+        poses["head"][0] = -0.38
+        poses["r_arm"][0] = 0.55 + s * 0.08
+        poses["l_arm"][0] = 0.55 - s * 0.08
+        poses["r_leg"][0] = s * 0.30 * _SWING["r_leg"]
+        poses["l_leg"][0] = s * 0.30 * _SWING["l_leg"]
+        for name in upper:
+            poses[name][3] = -0.3
+    elif animation == "swim":
+        lean, lean_pivot_y = 1.15, 16.0
+        poses["r_arm"][0] = phase
+        poses["l_arm"][0] = phase + math.pi
+        poses["r_leg"][0] = math.sin(phase * 2) * 0.35
+        poses["l_leg"][0] = -math.sin(phase * 2) * 0.35
+        poses["head"][0] = -0.85
+    elif animation == "attack":
+        poses["r_arm"][0] = -1.30 + s * 1.45
+        poses["l_arm"][0] = s * 0.35
+        poses["head"][1] = s * 0.40
+        poses["body"][1] = s * 0.28
+        poses["r_arm"][1] = s * 0.30
+        poses["l_arm"][1] = s * 0.30
+        poses["r_leg"][0] = 0.22
+        poses["l_leg"][0] = -0.18
+        for name in upper:
+            poses[name][3] = -abs(s) * 0.2
+    elif animation == "wave":
+        poses["r_arm"][0] = -2.85
+        poses["r_arm"][2] = -0.15 + math.sin(phase * 1.6) * 0.45
+        poses["head"][2] = 0.14 + s * 0.03
+        poses["l_arm"][0] = s * 0.06
+        for name in upper:
+            poses[name][3] = s * 0.10
+    elif animation == "sit":
+        poses["r_leg"][0] = -1.5
+        poses["l_leg"][0] = -1.5
+        poses["r_arm"][0] = 0.4
+        poses["l_arm"][0] = 0.4
+        poses["head"][0] = s * 0.05
+        scale_y, g_dy = 0.85, -5.5
+    return {k: tuple(v) for k, v in poses.items()}, (lean, lean_pivot_y, scale_y, g_dy)
+
+
 def _homography(src, dst):
     A, b = [], []
     for (x, y), (X, Y) in zip(src, dst):
@@ -183,7 +285,7 @@ class SkinViewer3D(QWidget):
         super().__init__(parent)
         self.setMinimumSize(280, 400)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.walking = False
+        self.animation = "idle"
         self.phase = 0.0
         self.reset_view()
         self._last = None
@@ -198,17 +300,24 @@ class SkinViewer3D(QWidget):
         self.pan = [0.0, 0.0]
         self.update()
 
+    def set_animation(self, animation: str):
+        if animation not in ANIMATIONS:
+            animation = "idle"
+        self.animation = animation
+        self.phase = 0.0
+        self._timer.start()
+        self.update()
+
     def set_walking(self, on: bool):
-        self.walking = on
-        if on:
-            self._timer.start()
-        else:
-            self._timer.stop()
-            self.phase = 0.0
-            self.update()
+        # Kompatibilitas API lama (toggle "Animasi berjalan").
+        self.set_animation("walk" if on else "idle")
+
+    @property
+    def walking(self):
+        return self.animation == "walk"
 
     def _tick(self):
-        self.phase += 0.14
+        self.phase += ANIMATIONS[self.animation][1]
         self.update()
 
     def set_skin(self, png: bytes | None, slim: bool):
@@ -232,7 +341,7 @@ class SkinViewer3D(QWidget):
                     tex = tex.convertToFormat(QImage.Format.Format_ARGB32 if layer else QImage.Format.Format_RGB32)
                     faces.append({"pts": np.array(_corners(face, x0, x1, y0, y1, z0, z1), float),
                                   "n": np.array(NORMALS[face], float), "img": tex, "size": (rw, rh),
-                                  "pivot": np.array(pivot, float), "swing": swing})
+                                  "pivot": np.array(pivot, float), "part": name})
         self._faces = faces
 
     # ---- render
@@ -247,7 +356,9 @@ class SkinViewer3D(QWidget):
         R = _rot_x(self.pitch) @ _rot_y(self.yaw)
         center = np.array([0, 16, 0], float)
         cam = np.array([0, 0, D])
-        angle = math.sin(self.phase) * 0.75 if self.walking else 0.0
+        poses, (lean, lean_pivot_y, scale_y, g_dy) = _animation_pose(self.animation, self.phase)
+        R_lean = _rot_x(lean) if lean else None
+        lean_pivot = np.array([0.0, lean_pivot_y, 0.0])
 
         def project(q):
             depth = D - q[..., 2]
@@ -264,10 +375,20 @@ class SkinViewer3D(QWidget):
         drawlist = []
         for f in self._faces:
             pts, n = f["pts"], f["n"]
-            if f["swing"]:
-                Rp = _rot_x(angle * f["swing"])
+            rx, ry, rz, dy = poses.get(f["part"], (0.0, 0.0, 0.0, 0.0))
+            if rx or ry or rz:
+                Rp = _rot_z(rz) @ _rot_y(ry) @ _rot_x(rx)
                 pts = (pts - f["pivot"]) @ Rp.T + f["pivot"]
                 n = Rp @ n
+            if dy:
+                pts = pts + np.array([0.0, dy, 0.0])
+            if scale_y != 1.0:
+                pts = pts * np.array([1.0, scale_y, 1.0])
+            if R_lean is not None:
+                pts = (pts - lean_pivot) @ R_lean.T + lean_pivot
+                n = R_lean @ n
+            if g_dy:
+                pts = pts + np.array([0.0, g_dy, 0.0])
             q = (pts - center) @ R.T
             nq = R @ n
             mid = q.mean(axis=0)
@@ -323,13 +444,13 @@ class SkinViewer3D(QWidget):
         super().hideEvent(e)
 
     def showEvent(self, e):
-        if self.walking:
-            self._timer.start()
+        # Semua animasi (termasuk idle bernapas) berjalan saat terlihat.
+        self._timer.start()
         super().showEvent(e)
 
 
 class SkinPanel(QWidget):
-    """Viewer + kontrol (animasi jalan, upload skin untuk akun Microsoft)."""
+    """Viewer + kontrol (pilihan animasi model, upload skin untuk akun Microsoft)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -339,9 +460,11 @@ class SkinPanel(QWidget):
         self.info = QLabel("Belum ada akun.")
         self.info.setObjectName("subtle")
         self.info.setWordWrap(True)
-        self.walk = QPushButton("Animasi berjalan")
-        self.walk.setCheckable(True)
-        self.walk.toggled.connect(self.viewer.set_walking)
+        self.animation = QComboBox()
+        self.animation.addItems([label for label, _speed in ANIMATIONS.values()])
+        self.animation.setToolTip("Pilih animasi model (jalan, lari, lompat, berenang, dll).")
+        self.animation.currentIndexChanged.connect(
+            lambda i: self.viewer.set_animation(list(ANIMATIONS)[i]))
         self.reset = QPushButton("Reset kamera")
         self.reset.clicked.connect(self.viewer.reset_view)
         self.refresh = QPushButton("Muat ulang skin")
@@ -360,7 +483,9 @@ class SkinPanel(QWidget):
         side.addWidget(title)
         side.addWidget(self.info)
         side.addSpacing(8)
-        for w in (self.walk, self.reset, self.refresh):
+        side.addWidget(QLabel("Animasi:"))
+        side.addWidget(self.animation)
+        for w in (self.reset, self.refresh):
             side.addWidget(w)
         side.addSpacing(12)
         side.addWidget(QLabel("Model skin untuk upload:"))

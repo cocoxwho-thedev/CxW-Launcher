@@ -1,5 +1,6 @@
 """Custom Minecraft-launcher-style installer for the bundled Windows app."""
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -16,6 +17,13 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QFra
 APP_TITLE = "CxW Launcher Setup"
 WINDOW_SIZE = (807, 604)
 
+try:
+    import config as _launcher_config
+
+    SETUP_VERSION = f"v{_launcher_config.APP_VERSION}"
+except Exception:  # noqa: BLE001 - setup tetap jalan tanpa modul launcher
+    SETUP_VERSION = ""
+
 
 def resource_path(relative):
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -24,6 +32,26 @@ def resource_path(relative):
 
 def launcher_payload():
     return Path(resource_path(os.path.join("payload", "CxWLauncherPayload.zip")))
+
+
+# File engine yang dulu dibundel di samping launcher. Paket sekarang tidak
+# membundelnya (tab Installation mengunduh release resmi), jadi sisa dari
+# instalasi lama wajib dibuang saat upgrade — kalau tidak, binary basi itu
+# dipakai launcher dan penyiapan resource gagal.
+STALE_ENGINE_FILES = (
+    "cxw-rust-system.exe", "cxw-rust-prepare.exe",
+    "cxw-rust-system", "cxw-rust-prepare", "research-lock.json",
+)
+
+
+def remove_stale_engine_files(target_dir: Path):
+    for name in STALE_ENGINE_FILES:
+        stale = target_dir / name
+        if stale.is_file():
+            stale.unlink()
+    mods = target_dir / "mods"
+    if mods.is_dir():
+        shutil.rmtree(mods)
 
 
 def make_button(text, primary=False):
@@ -68,6 +96,8 @@ class InstallWorker(QThread):
                 raise RuntimeError("Launcher payload is missing from the setup package.")
             target_dir = self.destination
             target_dir.mkdir(parents=True, exist_ok=True)
+            self.progress.emit(1, "Removing old bundled engine files...")
+            remove_stale_engine_files(target_dir)
             target = target_dir / "CxWLauncher.exe"
             with zipfile.ZipFile(source) as archive:
                 members = [m for m in archive.infolist() if not m.is_dir()]
@@ -199,6 +229,10 @@ class InstallerWindow(QMainWindow):
         title = QLabel("CxW Launcher Setup"); title.setObjectName("windowTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title_row.addWidget(title, 1)
+        if SETUP_VERSION:
+            version = QLabel(SETUP_VERSION); version.setObjectName("windowTitle")
+            version.setContentsMargins(0, 0, 14, 0)
+            title_row.addWidget(version)
         minimize = QPushButton("−"); minimize.setObjectName("windowControl"); minimize.setFixedSize(52, 52)
         close = QPushButton("×"); close.setObjectName("windowControl"); close.setObjectName("windowClose"); close.setFixedSize(52, 52)
         minimize.clicked.connect(self.showMinimized); close.clicked.connect(self._ask_quit)
@@ -220,12 +254,18 @@ class InstallerWindow(QMainWindow):
         return card
 
     def _make_welcome(self):
-        card = self._center_card(self.welcome, 760, 360)
-        v = QVBoxLayout(card); v.setContentsMargins(20, 14, 20, 14); v.setSpacing(7)
+        card = self._center_card(self.welcome, 760, 404)
+        v = QVBoxLayout(card); v.setContentsMargins(20, 16, 20, 16); v.setSpacing(7)
         title = QLabel("WELCOME TO CXW LAUNCHER SETUP"); title.setObjectName("installerTitle")
         sub = QLabel("This wizard will install CxW Launcher on your computer.")
         sub.setObjectName("installerSub")
         v.addWidget(title); v.addWidget(sub)
+        if SETUP_VERSION:
+            edition = QLabel(
+                f"<b>{SETUP_VERSION}</b> &nbsp; Java Edition &nbsp;•&nbsp; "
+                "CxW Rust System &nbsp;•&nbsp; Android &nbsp;•&nbsp; Modrinth mods")
+            edition.setObjectName("installerSub")
+            v.addWidget(edition)
         builds = QLabel(
             "<b>Builds for each platform</b><br>"
             "Windows x64 / ARM64: setup .exe or ZIP without the setup wizard<br>"
@@ -247,7 +287,10 @@ class InstallerWindow(QMainWindow):
         v.addWidget(path_title); v.addLayout(path_row)
         v.addWidget(self._separator())
         shortcut_row = QHBoxLayout()
-        shortcut_note = QLabel("A desktop shortcut and a Start Menu shortcut will be created automatically.")
+        shortcut_note = QLabel(
+            "A desktop shortcut and a Start Menu shortcut will be created automatically. "
+            "Old bundled CxW Rust System files are removed during the upgrade; "
+            "the current engine is installed from the launcher's Installation tab.")
         shortcut_note.setObjectName("installerSub")
         shortcut_row.addWidget(QLabel("✓")); shortcut_row.addWidget(shortcut_note, 1)
         footer = QHBoxLayout()
@@ -259,7 +302,7 @@ class InstallerWindow(QMainWindow):
         v.addLayout(shortcut_row); v.addStretch(1); v.addLayout(footer)
 
     def _make_progress(self):
-        card = self._center_card(self.progress_page, 700, 100)
+        card = self._center_card(self.progress_page, 700, 132)
         v = QVBoxLayout(card); v.setContentsMargins(22, 14, 22, 14); v.setSpacing(8)
         self.progress_message = QLabel("INSTALLING CXW LAUNCHER...")
         self.progress_message.setObjectName("progressMessage")
@@ -275,6 +318,12 @@ class InstallerWindow(QMainWindow):
         text = QLabel("CxW Launcher is ready. Start the launcher to sign in and play Minecraft.")
         text.setWordWrap(True); text.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(title); v.addWidget(text, 1)
+        engine_note = QLabel(
+            "CxW Rust System is installed separately: open its Installation tab "
+            "in the launcher and press Install once, then Play.")
+        engine_note.setObjectName("installerSub")
+        engine_note.setWordWrap(True); engine_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        v.addWidget(engine_note)
         self.start_check = QCheckBox("Launch CxW Launcher now"); self.start_check.setChecked(True)
         v.addWidget(self.start_check)
         row = QHBoxLayout(); row.addStretch(1)
@@ -307,6 +356,7 @@ class InstallerWindow(QMainWindow):
 
     def _on_progress(self, value, text):
         self.progress_bar.setValue(value); self.progress_detail.setText(text)
+        self.progress_message.setText(f"INSTALLING CXW LAUNCHER... {value}%")
 
     def _installed(self, executable):
         self.installed_exe = executable

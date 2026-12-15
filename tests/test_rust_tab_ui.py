@@ -150,7 +150,8 @@ class RustTabUiTest(unittest.TestCase):
             install_tab._on_failed("boom")
         self.assertEqual(self.tab.play.text(), "Play")
 
-    def _run_install_worker(self, client_path, client_source, prepare_path):
+    def _run_install_worker(self, client_path, client_source, prepare_path,
+                            installed_tag="", latest_tag=""):
         calls = {"install": [], "prepare": []}
         worker = launcher_main.RustInstallWorker(self.ctx.settings)
         done = []
@@ -161,6 +162,12 @@ class RustTabUiTest(unittest.TestCase):
              unittest.mock.patch.object(
                 launcher_core, "rust_system_prepare_executable",
                 lambda settings=None: prepare_path), \
+             unittest.mock.patch.object(
+                launcher_core, "rust_engine_release_tag",
+                lambda: installed_tag), \
+             unittest.mock.patch.object(
+                launcher_core, "latest_rust_engine_tag",
+                lambda: latest_tag), \
              unittest.mock.patch.object(
                 launcher_core, "install_rust_system_release",
                 lambda *a, **k: calls["install"].append(True)), \
@@ -180,12 +187,70 @@ class RustTabUiTest(unittest.TestCase):
         self.assertEqual(calls["install"], [True])
         self.assertEqual(calls["prepare"], [True])
 
-    def test_install_worker_skips_download_for_data_copy(self):
+    def test_install_worker_skips_download_for_current_data_copy(self):
         data_client = launcher_core.RUST_SYSTEM_DIR / launcher_core.RUST_SYSTEM_BINARY
         data_prepare = launcher_core.RUST_SYSTEM_DIR / launcher_core.RUST_PREPARE_BINARY
-        calls = self._run_install_worker(data_client, "data", data_prepare)
+        calls = self._run_install_worker(data_client, "data", data_prepare,
+                                         installed_tag="v26.3.1", latest_tag="v26.3.1")
         self.assertEqual(calls["install"], [])
         self.assertEqual(calls["prepare"], [True])
+
+    def test_install_worker_redownloads_outdated_data_copy(self):
+        # Salinan data dari release lama (atau tanpa marker) diganti dengan
+        # rilis stabil terbaru saat Install ditekan.
+        data_client = launcher_core.RUST_SYSTEM_DIR / launcher_core.RUST_SYSTEM_BINARY
+        data_prepare = launcher_core.RUST_SYSTEM_DIR / launcher_core.RUST_PREPARE_BINARY
+        calls = self._run_install_worker(data_client, "data", data_prepare,
+                                         installed_tag="v26.3", latest_tag="v26.3.1")
+        self.assertEqual(calls["install"], [True])
+        calls = self._run_install_worker(data_client, "data", data_prepare,
+                                         installed_tag="", latest_tag="v26.3.1")
+        self.assertEqual(calls["install"], [True])
+
+    def test_install_worker_keeps_data_copy_when_tag_check_fails(self):
+        # Offline: pemeriksaan tag gagal -> engine yang ada tetap dipakai.
+        data_client = launcher_core.RUST_SYSTEM_DIR / launcher_core.RUST_SYSTEM_BINARY
+        data_prepare = launcher_core.RUST_SYSTEM_DIR / launcher_core.RUST_PREPARE_BINARY
+        calls = self._run_install_worker(data_client, "data", data_prepare,
+                                         installed_tag="v26.3", latest_tag="")
+        self.assertEqual(calls["install"], [])
+        self.assertEqual(calls["prepare"], [True])
+
+    def test_skin_panel_animation_choices(self):
+        from skin_viewer_3d import ANIMATIONS, SkinPanel
+        panel = SkinPanel()
+        labels = [panel.animation.itemText(i) for i in range(panel.animation.count())]
+        self.assertEqual(labels, [label for label, _speed in ANIMATIONS.values()])
+        self.assertGreaterEqual(len(labels), 8)
+        panel.animation.setCurrentIndex(labels.index("Berenang"))
+        self.assertEqual(panel.viewer.animation, "swim")
+        panel.animation.setCurrentIndex(labels.index("Berjalan"))
+        self.assertEqual(panel.viewer.animation, "walk")
+        self.assertTrue(panel.viewer.walking)
+
+    def test_skin_animation_poses_cover_all_parts(self):
+        from skin_viewer_3d import ANIMATIONS, _animation_pose
+        for name in ANIMATIONS:
+            poses, (_lean, _pivot, _scale, _dy) = _animation_pose(name, 1.0)
+            self.assertEqual(set(poses),
+                             {"head", "body", "r_arm", "l_arm", "r_leg", "l_leg"})
+            self.assertTrue(all(len(v) == 4 for v in poses.values()))
+        _poses, swim = _animation_pose("swim", 0.0)
+        self.assertGreater(swim[0], 1.0)    # condong horizontal
+        self.assertEqual(swim[1], 16.0)      # pivot tengah badan
+        walk = _animation_pose("walk", 1.57)[0]
+        self.assertAlmostEqual(walk["r_leg"][0], -0.75, places=5)
+
+    def test_mods_layout_bridge_mirrors_parity_tree(self):
+        mods = self.tmp / "mods"
+        old = mods / "cxw-rust-system/src/test/java/dev/horizonlab/parity"
+        old.mkdir(parents=True)
+        (old / "ParityData.java").write_text("package dev.cxwrustlab.parity;")
+        launcher_core._bridge_rust_mods_layout(mods)
+        new = mods / "cxw-rust-system/src/test/java/dev/cxwrustlab/parity/ParityData.java"
+        self.assertTrue(new.is_file())
+        launcher_core._bridge_rust_mods_layout(mods)
+        self.assertTrue((old / "ParityData.java").is_file())
 
     @unittest.skipIf(os.name == "nt", "exec-bit hanya relevan di POSIX")
     def test_play_label_when_prepared_but_client_not_executable(self):
@@ -218,9 +283,10 @@ class RustTabUiTest(unittest.TestCase):
         self.assertFalse(qicon.pixmap(32, 32).isNull())
 
     def test_install_click_prepares_without_launching(self):
-        # Belum terinstal: klik tombol Install -> mulai install, game TIDAK dibuka.
+        # Belum terinstal: klik tombol Install -> mulai install (jalur
+        # download engine seperti tab Installation), game TIDAK dibuka.
         calls = []
-        self.tab._start_prepare = lambda: calls.append(True)
+        self.tab._start_install = lambda: calls.append(True)
         self.tab._play()
         self.assertEqual(calls, [True])
         self.assertIsNone(self.tab._rust_process)

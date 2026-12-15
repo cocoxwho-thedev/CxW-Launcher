@@ -3360,6 +3360,27 @@ class RustEditionTab(QWidget):
         self._worker.cancelled.connect(self._on_prepare_cancelled)
         self._worker.start()
 
+    def _start_install(self):
+        """Install dari tombol Play: jalur yang sama dengan tab Installation.
+
+        RustInstallWorker mengunduh release engine resmi terbaru bila engine
+        yang ditemukan bukan salinan folder data (mis. sisa bundel lama di
+        samping launcher dari upgrade in-place), lalu menyiapkan resource.
+        Tanpa ini tombol Install di tab Play bisa memakai prepare lama yang
+        rusak sementara tab Installation sudah memperbaikinya.
+        """
+        if getattr(self, "_worker", None) is not None and self._worker.isRunning():
+            return
+        self.play.setEnabled(False)
+        self.status.setText("Memasang CxW Rust System…")
+        self._worker = RustInstallWorker(self.ctx.settings, self)
+        self._worker.progress.connect(self._on_prepare_progress)
+        self._worker.log_line.connect(self.ctx.log.emit)
+        self._worker.done.connect(self._on_prepare_done)
+        self._worker.failed.connect(self._on_prepare_failed)
+        self._worker.cancelled.connect(self._on_prepare_cancelled)
+        self._worker.start()
+
     def _on_prepare_progress(self, done, total, text):
         if text:
             self.status.setText(text)
@@ -3407,8 +3428,10 @@ class RustEditionTab(QWidget):
         if resources is None:
             # Tombol Install: install saja, JANGAN langsung membuka game.
             # Setelah berhasil tombol berubah menjadi Play (lihat
-            # _refresh_status); Play tidak menyiapkan apa pun lagi.
-            self._start_prepare()
+            # _refresh_status); Play tidak menyiapkan apa pun lagi. Lewat
+            # jalur install yang sama dengan tab Installation agar engine
+            # terbaru selalu diunduh bila yang ada hanya sisa bundel lama.
+            self._start_install()
             return
         if os.name != "nt" and not os.access(executable, os.X_OK):
             try:
@@ -3626,12 +3649,21 @@ class RustInstallWorker(QThread):
             prepare = launcher_core.rust_system_prepare_executable(self.settings)
             prepare_is_data = prepare is not None and \
                 Path(prepare) == launcher_core.RUST_SYSTEM_DIR / launcher_core.RUST_PREPARE_BINARY
-            if client is None or prepare is None or client_source != "data" or not prepare_is_data:
+            needs_download = client is None or prepare is None or \
+                client_source != "data" or not prepare_is_data
+            if not needs_download:
+                # Salinan folder data lengkap: unduh ulang hanya bila rilis
+                # stabil terbaru lebih baru dari yang terpasang (termasuk
+                # salinan lama tanpa marker). Pemeriksaan gagal (offline)
+                # mempertahankan engine yang ada.
+                latest = launcher_core.latest_rust_engine_tag()
+                if latest and latest != launcher_core.rust_engine_release_tag():
+                    needs_download = True
+            if needs_download:
                 # Unduh release resmi bila engine yang ditemukan bukan salinan
-                # folder data: sisa binary bundel lama di samping launcher
-                # (upgrade in-place tidak menghapusnya) bisa basi dan membuat
-                # penyiapan gagal walau Install ditekan di tab ini. Hanya
-                # salinan folder data yang lengkap yang tidak diunduh ulang.
+                # folder data terbaru: sisa binary bundel lama di samping
+                # launcher (upgrade in-place tidak menghapusnya) bisa basi
+                # dan membuat penyiapan gagal walau Install ditekan di sini.
                 launcher_core.install_rust_system_release(
                     prog, self.cancel_event, self.log_line.emit)
             launcher_core.ensure_rust_system_prepared(

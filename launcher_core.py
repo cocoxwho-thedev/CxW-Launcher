@@ -635,6 +635,29 @@ def _ensure_executable(path):
     return path
 
 
+def _bridge_rust_mods_layout(mods_dest) -> None:
+    """Make the exporter parity tree available under both package layouts.
+
+    Engine releases before v26.3.1 ship mods/.../dev/horizonlab/parity while
+    their Java declares package dev.cxwrustlab.parity (javac cannot resolve
+    helpers by package and --prepare fails); fixed releases ship
+    dev/cxwrustlab/parity. A data folder can hold a stale tree from either
+    era next to a prepare binary from the other, so mirror whichever layout
+    exists to the missing twin: both the preparer's explicit oracle paths
+    and javac's -sourcepath package lookup then resolve. Best-effort only —
+    a failed copy leaves the preparation to report its own error."""
+    try:
+        dev_dir = Path(mods_dest) / "cxw-rust-system" / "src" / "test" / "java" / "dev"
+        old = dev_dir / "horizonlab" / "parity"
+        new = dev_dir / "cxwrustlab" / "parity"
+        if old.is_dir() and not new.is_dir():
+            shutil.copytree(old, new)
+        elif new.is_dir() and not old.is_dir():
+            shutil.copytree(new, old)
+    except OSError:
+        pass
+
+
 def _rust_game_version() -> str:
     """Minecraft version the installed engine is pinned to (its research lock).
 
@@ -727,6 +750,38 @@ def _safe_extract_zip(archive, dest) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(member) as src, target.open("wb") as out:
                 shutil.copyfileobj(src, out)
+
+
+RUST_ENGINE_RELEASE_MARKER = "cxw-engine-release.json"
+
+
+def rust_engine_release_tag() -> str:
+    """Tag rilis engine yang salinannya terpasang di folder data ("" bila tak ada)."""
+    try:
+        data = json.loads((RUST_SYSTEM_DIR / RUST_ENGINE_RELEASE_MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return str(data.get("tag") or "") if isinstance(data, dict) else ""
+
+
+def latest_rust_engine_tag() -> str:
+    """Tag release stabil CxW Rust System terbaru; "" bila gagal diperiksa."""
+    try:
+        response = requests.get(
+            f"https://api.github.com/repos/{RUST_SYSTEM_REPO}/releases/latest",
+            headers={**HEADERS, "Accept": "application/vnd.github+json"}, timeout=30)
+        response.raise_for_status()
+        return str(response.json().get("tag_name") or "")
+    except Exception:  # noqa: BLE001 - gagal memeriksa tidak boleh menggagalkan engine yang ada
+        return ""
+
+
+def _write_rust_engine_release_marker(tag: str, asset: str) -> None:
+    try:
+        (RUST_SYSTEM_DIR / RUST_ENGINE_RELEASE_MARKER).write_text(
+            json.dumps({"tag": tag, "asset": asset}, indent=2), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def install_rust_system_release(progress=None, cancel=None, log=None):
@@ -843,6 +898,7 @@ def install_rust_system_release(progress=None, cancel=None, log=None):
         _remove_rust_dir(tmp_dir)
         archive.unlink(missing_ok=True)
     _rust_contract_cache = None
+    _write_rust_engine_release_marker(str(release.get("tag_name") or ""), name)
     return RUST_SYSTEM_DIR / RUST_SYSTEM_BINARY
 
 
@@ -1733,6 +1789,7 @@ def ensure_rust_system_prepared(mc_dir: str = "", progress=None, cancel=None, lo
             submodule_mods = Path(__file__).resolve().parent / "rust-edition" / "mods"
             if submodule_mods.is_dir():
                 shutil.copytree(submodule_mods, mods_dest)
+    _bridge_rust_mods_layout(mods_dest)
     if progress:
         progress(0, 0, f"Menyiapkan Java {_rust_java_major()}…")
     java_exe, java_home = _ensure_rust_jdk(progress, cancel)
@@ -1755,8 +1812,7 @@ def ensure_rust_system_prepared(mc_dir: str = "", progress=None, cancel=None, lo
         if code != 0:
             tail = "\n".join(lines[-15:])
             raise RuntimeError(
-                f"Penyiapan CxW Rust System gagal (kode {code}). Pastikan koneksi internet tersedia "
-                f"untuk mengunduh file Minecraft {_rust_game_version()} resmi (sekali saja).\n{tail}")
+                f"Penyiapan CxW Rust System gagal (kode {code}). Detail terakhir:\n{tail}")
         if not _rust_resources_complete(tmp_output):
             raise RuntimeError(
                 "Penyiapan selesai tetapi hasil resource tidak lolos validasi "
